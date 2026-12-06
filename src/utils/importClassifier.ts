@@ -1,3 +1,4 @@
+import { deriveMimeType } from './fileTypeClassifier';
 import { registerTransientMediaBlob } from './mediaStorage';
 import type { ImportedMediaItem, MediaCategory } from '../types/navigation';
 
@@ -50,7 +51,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function extractFileExtension(fileName: string): string {
-  const match = fileName.toLowerCase().match(/\.([a-z0-9]{1,10})$/);
+  const match = fileName.toLowerCase().match(/\.([a-z0-9]{1,12})$/);
   return match ? match[1] : '';
 }
 
@@ -92,17 +93,16 @@ export function createImportedItems(
         ? file.lastModified
         : undefined;
     const id = `${category}-${baseTime}-${idx}-${file.name}-${file.size}`;
+    const resolvedMime = deriveMimeType(file.name, file.type, extension);
 
-    if (shouldCreatePreview) {
-      registerTransientMediaBlob(id, file);
-    }
+    registerTransientMediaBlob(id, file);
 
     return {
       id,
       name: file.name,
       sizeBytes: file.size,
       sizeLabel: formatFileSize(file.size),
-      mimeType: file.type || '',
+      mimeType: resolvedMime,
       extension,
       category,
       previewUrl: shouldCreatePreview ? URL.createObjectURL(file) : undefined,

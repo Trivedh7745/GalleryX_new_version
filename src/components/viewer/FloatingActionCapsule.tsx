@@ -77,7 +77,7 @@ export const FloatingActionCapsule: React.FC<FloatingActionCapsuleProps> = ({
           <div
             role="toolbar"
             aria-label={ariaLabel}
-            className="pointer-events-auto w-full max-w-[332px] h-[50px] rounded-full bg-[#080808]/95 backdrop-blur-md border border-[#555555] px-1.5 py-1 shadow-2xl overflow-hidden flex items-center"
+            className="pointer-events-auto w-full max-w-[332px] h-[50px] rounded-full bg-[#0A0A0A] border border-[#555555] px-1.5 py-1 overflow-hidden flex items-center"
           >
             <AnimatePresence mode="wait" initial={false}>
               <motion.div

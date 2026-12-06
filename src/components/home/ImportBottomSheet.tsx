@@ -23,12 +23,14 @@ interface ImportBottomSheetProps {
   isOpen: boolean;
   onClose: () => void;
   onImportItems: (items: ImportedMediaItem[]) => void;
+  variant?: 'gallery' | 'folder';
 }
 
 export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
   isOpen,
   onClose,
   onImportItems,
+  variant = 'gallery',
 }) => {
   const prefersReducedMotion = useReducedMotion();
 
@@ -51,6 +53,7 @@ export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
     useState<ImportSourceType | null>(null);
   const [importingCount, setImportingCount] = useState(0);
   const [isCancelTriggered, setIsCancelTriggered] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const revokePendingPreviews = () => {
     pendingImportItemsRef.current.forEach((item) => {
@@ -95,6 +98,7 @@ export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
       setLoadingOption(null);
       setImportingCount(0);
       setIsCancelTriggered(false);
+      setImportError(null);
     } else {
       cleanupTriggerListeners();
       cleanupImportTimer();
@@ -160,6 +164,7 @@ export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
 
     cleanupTriggerListeners();
     setTriggeredOption(source);
+    setImportError(null);
 
     let didBlur = false;
 
@@ -204,22 +209,75 @@ export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
 
     cleanupTriggerListeners();
     cleanupImportTimer();
+    setImportError(null);
 
-    const mappedItems = createImportedItems(fileList, source);
-    pendingImportItemsRef.current = mappedItems;
+    try {
+      const candidateFiles = Array.from(fileList);
+      const validFiles = candidateFiles.filter((file) => {
+        if (file.size === 0) return false;
+        if (source === 'photos') {
+          const mime = (file.type || '').toLowerCase();
+          const hasImageExt = /\.(jpe?g|png|gif|webp|heic|heif|bmp|svg|avif|ico|tiff?)$/i.test(
+            file.name
+          );
+          return mime.startsWith('image/') || hasImageExt;
+        }
+        if (source === 'videos') {
+          const mime = (file.type || '').toLowerCase();
+          const hasVideoExt = /\.(mp4|mov|m4v|webm|mkv|avi|3gp|3g2|wmv|flv|mpe?g|ogv)$/i.test(
+            file.name
+          );
+          return mime.startsWith('video/') || hasVideoExt;
+        }
+        return true;
+      });
 
-    setTriggeredOption(source);
-    setLoadingOption(source);
-    setImportingCount(mappedItems.length);
+      if (validFiles.length === 0) {
+        setTriggeredOption(null);
+        setLoadingOption(null);
+        setImportError(
+          source === 'photos'
+            ? 'No supported image files were found in your selection.'
+            : source === 'videos'
+              ? 'No supported video files were found in your selection.'
+              : 'Selected file is empty or cannot be imported.'
+        );
+        return;
+      }
 
-    const dismissDelayMs = prefersReducedMotion ? 450 : 1200;
-    importDismissTimerRef.current = window.setTimeout(() => {
-      importDismissTimerRef.current = null;
-      const itemsToCommit = pendingImportItemsRef.current;
-      pendingImportItemsRef.current = [];
-      onImportItemsRef.current(itemsToCommit);
-      onCloseRef.current();
-    }, dismissDelayMs);
+      const dataTransfer =
+        typeof DataTransfer !== 'undefined' ? new DataTransfer() : null;
+      let normalizedList: FileList = fileList;
+      if (dataTransfer && validFiles.length !== candidateFiles.length) {
+        validFiles.forEach((f) => dataTransfer.items.add(f));
+        normalizedList = dataTransfer.files;
+      }
+
+      const mappedItems = createImportedItems(normalizedList, source);
+      if (mappedItems.length === 0) {
+        setTriggeredOption(null);
+        setImportError('Could not prepare the selected files for import.');
+        return;
+      }
+
+      pendingImportItemsRef.current = mappedItems;
+      setTriggeredOption(source);
+      setLoadingOption(source);
+      setImportingCount(mappedItems.length);
+
+      const dismissDelayMs = prefersReducedMotion ? 450 : 1200;
+      importDismissTimerRef.current = window.setTimeout(() => {
+        importDismissTimerRef.current = null;
+        const itemsToCommit = pendingImportItemsRef.current;
+        pendingImportItemsRef.current = [];
+        onImportItemsRef.current(itemsToCommit);
+        onCloseRef.current();
+      }, dismissDelayMs);
+    } catch {
+      setTriggeredOption(null);
+      setLoadingOption(null);
+      setImportError('Unable to import the selected files. Please try again.');
+    }
   };
 
   const getImportingDescription = (source: ImportSourceType, count: number) => {
@@ -238,29 +296,54 @@ export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
     description: string;
     icon: React.FC<{ className?: string; strokeWidth?: number }>;
     onClick: () => void;
-  }[] = [
-    {
-      id: 'files',
-      label: 'Upload Files',
-      description: 'PDFs, documents and other files',
-      icon: FileUp,
-      onClick: () => triggerOptionPicker('files', filesInputRef),
-    },
-    {
-      id: 'photos',
-      label: 'Photos',
-      description: 'Import images from your device',
-      icon: ImageIcon,
-      onClick: () => triggerOptionPicker('photos', photosInputRef),
-    },
-    {
-      id: 'videos',
-      label: 'Videos',
-      description: 'Import videos from your device',
-      icon: Video,
-      onClick: () => triggerOptionPicker('videos', videosInputRef),
-    },
-  ];
+  }[] =
+    variant === 'folder'
+      ? [
+          {
+            id: 'photos',
+            label: 'Photos',
+            description: 'Choose images from your device',
+            icon: ImageIcon,
+            onClick: () => triggerOptionPicker('photos', photosInputRef),
+          },
+          {
+            id: 'videos',
+            label: 'Videos',
+            description: 'Choose videos from your device',
+            icon: Video,
+            onClick: () => triggerOptionPicker('videos', videosInputRef),
+          },
+          {
+            id: 'files',
+            label: 'Files',
+            description: 'Choose documents and other files',
+            icon: FileUp,
+            onClick: () => triggerOptionPicker('files', filesInputRef),
+          },
+        ]
+      : [
+          {
+            id: 'files',
+            label: 'Upload Files',
+            description: 'PDFs, documents and other files',
+            icon: FileUp,
+            onClick: () => triggerOptionPicker('files', filesInputRef),
+          },
+          {
+            id: 'photos',
+            label: 'Photos',
+            description: 'Import images from your device',
+            icon: ImageIcon,
+            onClick: () => triggerOptionPicker('photos', photosInputRef),
+          },
+          {
+            id: 'videos',
+            label: 'Videos',
+            description: 'Import videos from your device',
+            icon: Video,
+            onClick: () => triggerOptionPicker('videos', videosInputRef),
+          },
+        ];
 
   return (
     <>
@@ -355,12 +438,23 @@ export const ImportBottomSheet: React.FC<ImportBottomSheetProps> = ({
                     id="import-sheet-heading"
                     className="text-[17px] font-semibold text-white tracking-[-0.015em]"
                   >
-                    Import to GalleryX
+                    {variant === 'folder' ? 'Add media' : 'Import to GalleryX'}
                   </h2>
                   <p className="mt-1 text-[12.5px] text-[#A0A0A0]">
-                    Choose what you&apos;d like to import
+                    {variant === 'folder'
+                      ? 'Choose a media type to add to this folder.'
+                      : 'Choose what you\u2019d like to import'}
                   </p>
                 </div>
+
+                {importError && (
+                  <p
+                    role="alert"
+                    className="mt-3 rounded-xl border border-white/25 bg-white/[0.06] px-3 py-2 text-[12px] leading-snug text-white"
+                  >
+                    {importError}
+                  </p>
+                )}
 
                 <div className="mt-4 space-y-2.5">
                   {options.map((option) => {

@@ -12,7 +12,11 @@ export const PreviewSlideSwitcher: React.FC<PreviewSlideSwitcherProps> = ({
   onSelectScreen,
 }) => {
   const activeSlideScreen: AppScreen =
-    currentScreen === 'search-history' ? 'ai-search' : currentScreen;
+    currentScreen === 'search-history'
+      ? 'ai-search'
+      : currentScreen === 'wishlist'
+        ? 'home'
+        : currentScreen;
 
   const currentIndex = PREVIEW_SLIDES.findIndex(
     (slide) => slide.id === activeSlideScreen
@@ -60,12 +64,12 @@ export const PreviewSlideSwitcher: React.FC<PreviewSlideSwitcherProps> = ({
     <nav
       aria-label="Preview screen slides"
       className={`${
-        currentScreen === 'home'
+        currentScreen === 'home' || currentScreen === 'wishlist'
           ? 'hidden min-[420px]:block'
           : 'fixed bottom-3 left-1/2 -translate-x-1/2 min-[420px]:static min-[420px]:translate-x-0'
       } z-30 min-[420px]:mt-3.5 max-w-[calc(100vw-24px)] shrink-0`}
     >
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0D0D0D]/90 backdrop-blur-md border border-white/15 shadow-xl">
+      <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0D0D0D] border border-white/15">
         <button
           type="button"
           onClick={handlePrev}

@@ -41,11 +41,18 @@ interface ViewerSecondaryModalsProps {
   onCopyToAlbum: (albumName: string) => void;
   onMoveToAlbum: (albumName: string) => void;
   onCreateAlbum: (albumName: string) => void;
-  onRename: (newFullName: string) => void;
+  onRename: (
+    newFullName: string
+  ) =>
+    | void
+    | { ok: boolean; error?: string }
+    | Promise<void | { ok: boolean; error?: string }>;
   onMoveToVault: () => void;
   onRemoveFromGalleryX: () => void;
   onNotify: (message: string) => void;
 }
+
+const INVALID_FILENAME_CHARS_RE = /[\\/:*?"<>|\u0000-\u001F]/;
 
 function splitNameAndExtension(fullName: string): { base: string; ext: string } {
   const lastDot = fullName.lastIndexOf('.');
@@ -56,6 +63,42 @@ function splitNameAndExtension(fullName: string): { base: string; ext: string } 
     base: fullName.slice(0, lastDot),
     ext: fullName.slice(lastDot),
   };
+}
+
+function validateAndNormalizeFilename(
+  rawInput: string,
+  preservedExt: string
+): { ok: true; fullName: string } | { ok: false; error: string } {
+  let base = rawInput.trim();
+  if (
+    preservedExt &&
+    base.toLowerCase().endsWith(preservedExt.toLowerCase()) &&
+    base.length > preservedExt.length
+  ) {
+    base = base.slice(0, base.length - preservedExt.length).trim();
+  }
+
+  if (!base) {
+    return { ok: false, error: 'Filename cannot be empty.' };
+  }
+  if (base === '.' || base === '..' || base.endsWith('.')) {
+    return { ok: false, error: 'Enter a valid filename.' };
+  }
+  if (INVALID_FILENAME_CHARS_RE.test(base)) {
+    return {
+      ok: false,
+      error: 'Filename cannot contain \\ / : * ? " < > | characters.',
+    };
+  }
+
+  const fullName = `${base}${preservedExt}`;
+  if (fullName.length > 200) {
+    return {
+      ok: false,
+      error: 'Filename is too long (maximum 200 characters).',
+    };
+  }
+  return { ok: true, fullName };
 }
 
 function formatDateTime(ts?: number): string {
@@ -100,6 +143,8 @@ export const ViewerSecondaryModals: React.FC<ViewerSecondaryModalsProps> = ({
     item.name
   );
   const [renameBase, setRenameBase] = useState(initialBase);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
 
   // PDF conversion state
   const [pdfSize, setPdfSize] = useState<PdfPageSize>('a4');
@@ -118,6 +163,8 @@ export const ViewerSecondaryModals: React.FC<ViewerSecondaryModalsProps> = ({
   useEffect(() => {
     setNewAlbumName('');
     setRenameBase(splitNameAndExtension(item.name).base);
+    setRenameError(null);
+    setIsRenaming(false);
     setDeleteDeviceRequested(false);
     setIsGeneratingPdf(false);
   }, [mode, item.id, item.name]);
@@ -138,12 +185,32 @@ export const ViewerSecondaryModals: React.FC<ViewerSecondaryModalsProps> = ({
     onClose();
   };
 
-  const handleRenameSubmit = (e: React.FormEvent) => {
+  const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = renameBase.trim();
-    if (!trimmed) return;
-    onRename(`${trimmed}${preservedExt}`);
-    onClose();
+    if (isRenaming) return;
+
+    const validated = validateAndNormalizeFilename(renameBase, preservedExt);
+    if (validated.ok === false) {
+      setRenameError(validated.error);
+      return;
+    }
+
+    setRenameError(null);
+    setIsRenaming(true);
+    try {
+      const result = await onRename(validated.fullName);
+      if (result && result.ok === false) {
+        setRenameError(
+          result.error || 'Could not rename image. Original file is unchanged.'
+        );
+        return;
+      }
+      onClose();
+    } catch {
+      setRenameError('Could not rename image. Original file is unchanged.');
+    } finally {
+      setIsRenaming(false);
+    }
   };
 
   const handlePdfAction = async (action: 'save' | 'share') => {
@@ -234,6 +301,108 @@ export const ViewerSecondaryModals: React.FC<ViewerSecondaryModalsProps> = ({
       ? `${resolvedWidth} × ${resolvedHeight} px`
       : 'Calculating...';
 
+  if (mode === 'rename' && !isVideo) {
+    return (
+      <div
+        className="fixed inset-0 z-[70] flex items-center justify-center p-5"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Rename image"
+      >
+        {/* Slightly dimmed backdrop keeping the selected image visible behind */}
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: prefersReducedMotion ? 0.05 : 0.16 }}
+          onClick={() => {
+            if (!isRenaming) onClose();
+          }}
+          className="fixed inset-0 bg-black/72"
+        />
+
+        {/* Centered Compact Monochrome Rename Card */}
+        <motion.form
+          onSubmit={handleRenameSubmit}
+          initial={
+            prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }
+          }
+          animate={{ opacity: 1, scale: 1 }}
+          exit={
+            prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95 }
+          }
+          transition={{
+            duration: prefersReducedMotion ? 0.06 : 0.18,
+            ease: [0.22, 1, 0.36, 1],
+          }}
+          className="relative z-10 w-full max-w-[330px] rounded-[22px] bg-[#0B0B0B] border border-[#555555] p-4"
+        >
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-white mb-3">
+            Rename
+          </h2>
+
+          {/* First row — Rename field */}
+          <div className="flex items-center gap-2 rounded-xl border border-[#555555] bg-black px-3 py-2.5 focus-within:border-white transition-colors">
+            <input
+              type="text"
+              autoFocus
+              value={renameBase}
+              onChange={(e) => {
+                setRenameBase(e.target.value);
+                if (renameError) setRenameError(null);
+              }}
+              placeholder="Enter filename"
+              aria-label="Image filename"
+              aria-invalid={Boolean(renameError)}
+              disabled={isRenaming}
+              className="flex-1 min-w-0 bg-transparent text-[14px] text-white placeholder-[#777777] focus:outline-none disabled:opacity-60"
+            />
+            {preservedExt && (
+              <span className="px-2 py-0.5 rounded-md border border-[#555555]/80 bg-white/[0.04] text-[11.5px] text-[#A0A0A0] shrink-0 select-none">
+                {preservedExt}
+              </span>
+            )}
+          </div>
+
+          {renameError && (
+            <p
+              role="alert"
+              className="mt-2.5 rounded-xl border border-white/20 bg-white/[0.06] px-3 py-1.5 text-[11.5px] leading-snug text-white"
+            >
+              {renameError}
+            </p>
+          )}
+
+          {/* Second row — Actions (Cancel & Save side by side) */}
+          <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={isRenaming}
+              onClick={onClose}
+              className="min-h-[42px] rounded-full border border-[#555555] bg-black text-white text-[13px] font-medium hover:border-white/60 active:scale-[0.98] transition-all disabled:opacity-45"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isRenaming}
+              className="min-h-[42px] rounded-full bg-white text-black text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#EAEAEA] active:scale-[0.98] transition-all disabled:opacity-50"
+            >
+              {isRenaming ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Saving</span>
+                </>
+              ) : (
+                <span>Save</span>
+              )}
+            </button>
+          </div>
+        </motion.form>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-[70] flex items-end justify-center"
@@ -247,7 +416,7 @@ export const ViewerSecondaryModals: React.FC<ViewerSecondaryModalsProps> = ({
         exit={{ opacity: 0 }}
         transition={{ duration: prefersReducedMotion ? 0.05 : 0.18 }}
         onClick={onClose}
-        className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-black/75"
       />
 
       {/* Sheet / Dialog card */}
@@ -259,7 +428,7 @@ export const ViewerSecondaryModals: React.FC<ViewerSecondaryModalsProps> = ({
           duration: prefersReducedMotion ? 0.08 : 0.26,
           ease: [0.22, 1, 0.36, 1],
         }}
-        className="relative z-10 w-full max-h-[84%] overflow-y-auto no-scrollbar bg-black border-t border-x border-[#555555] rounded-t-[28px] px-4 pt-3 pb-6 shadow-2xl"
+        className="relative z-10 w-full max-h-[84%] overflow-y-auto no-scrollbar bg-black border-t border-x border-[#555555] rounded-t-[28px] px-4 pt-3 pb-6"
         style={{ paddingBottom: 'max(22px, env(safe-area-inset-bottom))' }}
       >
         <div

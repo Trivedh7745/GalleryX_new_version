@@ -52,6 +52,8 @@
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+  width: 0;
+  height: 0;
 }
 
 .no-scrollbar {
@@ -143,5 +145,41 @@
   .mic-beam-stem {
     animation: none;
     opacity: 0;
+  }
+}
+
+/* Unlocked Vault search icon: 6,200ms horizontal 3D flip (2600ms hold, 500ms flip, 2600ms hold, 500ms flip) */
+@keyframes vault-search-icon-flip {
+  0% {
+    transform: rotateY(0deg);
+    animation-timing-function: linear;
+  }
+  41.935% {
+    transform: rotateY(0deg);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  50% {
+    transform: rotateY(180deg);
+    animation-timing-function: linear;
+  }
+  91.935% {
+    transform: rotateY(180deg);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  100% {
+    transform: rotateY(360deg);
+  }
+}
+
+.vault-search-icon-flip {
+  transform-style: preserve-3d;
+  will-change: transform;
+  animation: vault-search-icon-flip 6200ms infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vault-search-icon-flip {
+    animation: none;
+    transform: rotateY(0deg);
   }
 }

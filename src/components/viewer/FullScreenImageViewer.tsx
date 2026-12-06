@@ -24,7 +24,19 @@ import {
   FileText,
   Smartphone,
   Shield,
+  X,
+  Calendar,
+  FileImage,
+  MapPin,
+  Camera,
+  CloudOff,
+  Folder,
+  Heart,
+  ChevronRight,
+  Share2,
 } from 'lucide-react';
+import { shareMediaItem } from '../../utils/nativeShare';
+import { WishlistButton } from '../common/WishlistButton';
 import {
   ViewerSecondaryModals,
   type ViewerModalMode,
@@ -52,7 +64,10 @@ import {
   formatFileSize,
   formatImportDateHeading,
 } from '../../utils/importClassifier';
-import { registerTransientMediaBlob } from '../../utils/mediaStorage';
+import {
+  registerTransientMediaBlob,
+  renamePersistedMediaItem,
+} from '../../utils/mediaStorage';
 import type { ImportedMediaItem } from '../../types/navigation';
 
 interface FullScreenImageViewerProps {
@@ -64,8 +79,10 @@ interface FullScreenImageViewerProps {
   initialAspectRatio?: number;
   getThumbnailRect?: (imageId: string) => DOMRect | null;
   albums: string[];
+  wishlistIds?: Set<string>;
   onClose: () => void;
   onUpdateImage: (id: string, patch: Partial<ImportedMediaItem>) => void;
+  onToggleWishlist?: (item: ImportedMediaItem) => void;
   onCopyToAlbum: (item: ImportedMediaItem, albumName: string) => void;
   onCreateAlbum: (albumName: string) => void;
   onMoveToVault: (item: ImportedMediaItem) => void;
@@ -128,6 +145,30 @@ function getFittedImageSize(
   return { fittedW: stageH * safeAr, fittedH: stageH };
 }
 
+function formatDetailsDateTime(ts?: number): string {
+  if (!ts) return 'Unavailable';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toLocaleString();
+  }
+}
+
+function formatMegapixels(width?: number, height?: number): string {
+  if (!width || !height || width <= 0 || height <= 0) {
+    return 'Unavailable';
+  }
+  const mp = (width * height) / 1_000_000;
+  return mp >= 1 ? `${mp.toFixed(1)} MP` : `${mp.toFixed(2)} MP`;
+}
+
 interface HeroTransitionGeometry {
   stageRect: DOMRect;
   thumbRect: DOMRect;
@@ -143,8 +184,10 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
   initialAspectRatio,
   getThumbnailRect,
   albums,
+  wishlistIds,
   onClose,
   onUpdateImage,
+  onToggleWishlist,
   onCopyToAlbum,
   onCreateAlbum,
   onMoveToVault,
@@ -217,8 +260,10 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
   const zoomScale = useMotionValue(1);
   const panX = useMotionValue(0);
   const panY = useMotionValue(0);
+  const detailsSheetY = useMotionValue(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const detailsDragStartYRef = useRef<number | null>(null);
   const heroGeomRef = useRef<HeroTransitionGeometry | null>(null);
   const heroProgressRef = useRef(1);
   const heroAnimRef = useRef<AnimationPlaybackControls | null>(null);
@@ -263,6 +308,7 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
   const prevItem = currentIndex > 0 ? images[currentIndex - 1] : null;
   const nextItem =
     currentIndex < images.length - 1 ? images[currentIndex + 1] : null;
+  const isDetailsOpen = modalMode === 'details';
 
   const modalModeRef = useRef(modalMode);
   modalModeRef.current = modalMode;
@@ -778,6 +824,29 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
       zoomScale,
     ]
   );
+
+  // Reset zoom/pan cleanly when entering split-screen See Details mode
+  useEffect(() => {
+    if (!isDetailsOpen) return;
+    ensureHeroClearedForZoom();
+    stopZoomAnimations();
+    zoomScale.set(1);
+    panX.set(0);
+    panY.set(0);
+    trackX.set(0);
+    detailsSheetY.set(0);
+    setIsMenuOpen(false);
+    setIsPanningDrag(false);
+  }, [
+    detailsSheetY,
+    ensureHeroClearedForZoom,
+    isDetailsOpen,
+    panX,
+    panY,
+    stopZoomAnimations,
+    trackX,
+    zoomScale,
+  ]);
 
   // Trackpad pinch (ctrlKey + wheel), scroll-wheel zoom, and native multi-touch pinch guard
   useEffect(() => {
@@ -1408,32 +1477,10 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
 
   const handleShare = async () => {
     if (!currentItem) return;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        if (currentItem.previewUrl) {
-          const response = await fetch(currentItem.previewUrl);
-          const blob = await response.blob();
-          const file = new File([blob], currentItem.name, {
-            type: currentItem.mimeType || 'image/jpeg',
-          });
-          if (navigator.canShare?.({ files: [file] })) {
-            await navigator.share({
-              title: currentItem.name,
-              files: [file],
-            });
-            return;
-          }
-        }
-        await navigator.share({
-          title: currentItem.name,
-          text: currentItem.name,
-        });
-        return;
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
-      }
+    const result = await shareMediaItem(currentItem);
+    if (result.message) {
+      showToast(result.message);
     }
-    showToast('Native share dialog ready on supported devices');
   };
 
   const cloneEditorState = (state: PhotoEditorState): PhotoEditorState => ({
@@ -1677,23 +1724,31 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
   if (!currentItem) return null;
 
   const isEditing = capsuleMode !== 'viewer';
-  const isFavourite = Boolean(currentItem.isFavourite);
+  const isFavourite = wishlistIds
+    ? wishlistIds.has(currentItem.id) || Boolean(currentItem.isFavourite)
+    : Boolean(currentItem.isFavourite);
   const importDateLabel = formatImportDateHeading(currentItem.importedAt);
   const slideStep = stageSize.width + SLIDE_GAP;
+
+  const handleToggleWishlistAction = () => {
+    setIsMenuOpen(false);
+    const nextFav = !isFavourite;
+    if (onToggleWishlist) {
+      onToggleWishlist(currentItem);
+    } else {
+      onUpdateImage(currentItem.id, { isFavourite: nextFav });
+    }
+    showToast(nextFav ? 'Saved to Wishlist' : 'Removed from Wishlist');
+  };
 
   const capsuleActions = getCapsuleActionsForMode(capsuleMode, {
     isFavourite,
     onEdit: handleEnterEditor,
     onShare: () => {
       setIsMenuOpen(false);
-      handleShare();
+      void handleShare();
     },
-    onToggleFavourite: () => {
-      setIsMenuOpen(false);
-      const nextFav = !isFavourite;
-      onUpdateImage(currentItem.id, { isFavourite: nextFav });
-      showToast(nextFav ? 'Added to favourites' : 'Removed from favourites');
-    },
+    onToggleFavourite: handleToggleWishlistAction,
     onDelete: () => {
       setIsMenuOpen(false);
       setModalMode('delete');
@@ -1914,7 +1969,13 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
     }
 
     return (
-      <div className="w-full h-full flex items-center justify-center">
+      <div
+        className={
+          isDetailsOpen
+            ? 'w-full h-full flex items-center justify-center px-4 pt-12 pb-3 min-[420px]:pt-14 transition-[padding] duration-200'
+            : 'w-full h-full flex items-center justify-center'
+        }
+      >
         <motion.div
           style={{
             x: heroX,
@@ -1922,8 +1983,8 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
             scale: heroScale,
             opacity: heroOpacity,
             clipPath: heroClip,
-            width: fittedW,
-            height: fittedH,
+            width: isDetailsOpen ? '100%' : fittedW,
+            height: isDetailsOpen ? '100%' : fittedH,
           }}
           className="flex items-center justify-center will-change-transform"
         >
@@ -1932,8 +1993,8 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
               x: panX,
               y: panY,
               scale: zoomScale,
-              width: fittedW,
-              height: fittedH,
+              width: isDetailsOpen ? '100%' : fittedW,
+              height: isDetailsOpen ? '100%' : fittedH,
             }}
             className="flex items-center justify-center will-change-transform"
           >
@@ -1943,6 +2004,21 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
       </div>
     );
   };
+
+  const resolvedDetailsDims = dimensionsMap[currentItem.id] || null;
+  const detailsWidth = resolvedDetailsDims?.width || currentItem.width;
+  const detailsHeight = resolvedDetailsDims?.height || currentItem.height;
+  const detailsDimensionLabel =
+    detailsWidth && detailsHeight
+      ? `${detailsWidth} × ${detailsHeight} px`
+      : 'Unavailable';
+  const detailsMegapixelsLabel = formatMegapixels(detailsWidth, detailsHeight);
+  const detailsFormatLabel = currentItem.extension
+    ? currentItem.extension.toUpperCase()
+    : currentItem.mimeType || 'Image';
+  const detailsTimestamp =
+    currentItem.capturedAt ?? currentItem.lastModified ?? currentItem.importedAt;
+  const detailsAlbumName = currentItem.albumName || 'Recents';
 
   return (
     <div
@@ -1959,9 +2035,17 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
         aria-hidden="true"
       />
 
-      {/* Full-Screen Fixed Image Carousel Stage (never moves when controls toggle) */}
-      <div
+      {/* Full-Screen Fixed Image Carousel Stage (smoothly shrinks to top 40% during See Details) */}
+      <motion.div
         ref={stageRef}
+        initial={false}
+        animate={{
+          bottom: isDetailsOpen ? '60%' : '0%',
+        }}
+        transition={{
+          duration: prefersReducedMotion ? 0.05 : 0.28,
+          ease: [0.22, 1, 0.36, 1],
+        }}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -1994,19 +2078,21 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
             gestureModeRef.current = 'none';
           }
         }}
-        className={`absolute inset-0 overflow-hidden touch-none ${
-          isZoomed
-            ? isPanningDrag
-              ? 'cursor-grabbing'
-              : 'cursor-grab'
-            : 'cursor-default'
+        className={`absolute top-0 left-0 right-0 overflow-hidden touch-none ${
+          isDetailsOpen
+            ? 'cursor-default'
+            : isZoomed
+              ? isPanningDrag
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+              : 'cursor-default'
         }`}
       >
         <motion.div
           style={{ x: trackX }}
           className="relative w-full h-full will-change-transform"
         >
-          {prevItem && !isClosing && (
+          {prevItem && !isClosing && !isDetailsOpen && (
             <div
               key={`slide-prev-${prevItem.id}`}
               style={{
@@ -2030,7 +2116,7 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
             {renderSlideMedia(currentItem, true)}
           </div>
 
-          {nextItem && !isClosing && (
+          {nextItem && !isClosing && !isDetailsOpen && (
             <div
               key={`slide-next-${nextItem.id}`}
               style={{
@@ -2043,11 +2129,11 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
             </div>
           )}
         </motion.div>
-      </div>
+      </motion.div>
 
       {/* Top Minimal Navigation (Back Arrow + Vertical 3-Dot Menu, plus Import Date below) */}
       <AnimatePresence>
-        {!isEditing && controlsVisible && !isClosing && (
+        {!isEditing && !isDetailsOpen && controlsVisible && !isClosing && (
           <motion.header
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -2060,7 +2146,7 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
                 type="button"
                 onClick={triggerClose}
                 aria-label="Back to gallery"
-                className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-black/75 backdrop-blur-sm flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
               >
                 <ArrowLeft
                   className="w-[18px] h-[18px]"
@@ -2069,27 +2155,53 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
                 />
               </button>
 
-              <button
-                type="button"
-                onClick={() => setIsMenuOpen((prev) => !prev)}
-                aria-label="Image options"
-                aria-expanded={isMenuOpen}
-                aria-haspopup="menu"
-                className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-black/75 backdrop-blur-sm flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-              >
-                <MoreVertical
-                  className="w-[18px] h-[18px]"
-                  strokeWidth={1.9}
-                  aria-hidden="true"
+              <div className="flex items-center gap-2 pointer-events-auto">
+                <WishlistButton
+                  isWishlisted={isFavourite}
+                  onToggle={handleToggleWishlistAction}
+                  variant="toolbar"
+                  ariaLabel={
+                    isFavourite
+                      ? `Remove ${currentItem.name} from wishlist`
+                      : `Add ${currentItem.name} to wishlist`
+                  }
                 />
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleShare()}
+                  aria-label="Share image"
+                  className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <Share2
+                    className="w-[17px] h-[17px]"
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsMenuOpen((prev) => !prev)}
+                  aria-label="Image options"
+                  aria-expanded={isMenuOpen}
+                  aria-haspopup="menu"
+                  className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <MoreVertical
+                    className="w-[18px] h-[18px]"
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
             </div>
 
             {/* Selected media import date positioned below top controls and above preview */}
             <div className="mt-2 flex justify-center">
               <time
                 dateTime={new Date(currentItem.importedAt).toISOString()}
-                className="text-[13px] font-semibold text-white tracking-[-0.01em] drop-shadow-[0_1px_6px_rgba(0,0,0,0.85)]"
+                className="px-2.5 py-0.5 rounded-full bg-black/80 text-[13px] font-semibold text-white tracking-[-0.01em]"
               >
                 {importDateLabel}
               </time>
@@ -2098,12 +2210,42 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
         )}
       </AnimatePresence>
 
+      {/* Minimal Back Control During See Details Split-Screen Mode */}
+      <AnimatePresence>
+        {!isEditing && isDetailsOpen && !isClosing && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: prefersReducedMotion ? 0.05 : 0.16 }}
+            className="absolute top-3 min-[420px]:top-[52px] left-4 z-30 pointer-events-none"
+          >
+            <button
+              type="button"
+              onClick={() => setModalMode(null)}
+              aria-label="Close image details"
+              className="pointer-events-auto w-9 h-9 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            >
+              <ArrowLeft
+                className="w-[17px] h-[17px]"
+                strokeWidth={1.9}
+                aria-hidden="true"
+              />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Top-Right Dropdown Menu (7 exact options) */}
       <AnimatePresence>
-        {!isEditing && isMenuOpen && controlsVisible && !isClosing && (
+        {!isEditing &&
+          !isDetailsOpen &&
+          isMenuOpen &&
+          controlsVisible &&
+          !isClosing && (
           <>
             <div
-              className="fixed inset-0 z-30"
+              className="absolute inset-0 z-[35]"
               onClick={() => setIsMenuOpen(false)}
               aria-hidden="true"
             />
@@ -2114,19 +2256,19 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
               initial={
                 prefersReducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.92, y: -6 }
+                  : { opacity: 0, y: -4 }
               }
-              animate={{ opacity: 1, scale: 1, y: 0 }}
+              animate={{ opacity: 1, y: 0 }}
               exit={
                 prefersReducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.94, y: -4 }
+                  : { opacity: 0, y: -4 }
               }
               transition={{
-                duration: prefersReducedMotion ? 0.06 : 0.16,
+                duration: prefersReducedMotion ? 0.06 : 0.15,
                 ease: [0.16, 1, 0.3, 1],
               }}
-              className="absolute top-[58px] min-[420px]:top-[98px] right-4 z-40 w-[228px] max-h-[calc(100%-190px)] overflow-y-auto no-scrollbar rounded-2xl bg-[#0A0A0A]/95 backdrop-blur-md border border-[#555555] shadow-[0_18px_45px_rgba(0,0,0,0.88)] origin-top-right divide-y divide-white/10"
+              className="absolute top-[58px] min-[420px]:top-[98px] right-4 z-40 w-[228px] max-h-[calc(100%-190px)] overflow-y-auto no-scrollbar rounded-2xl bg-[#0A0A0A] border border-[#555555] divide-y divide-white/10"
             >
               {menuOptions.map((option) => {
                 const Icon = option.icon;
@@ -2212,7 +2354,7 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 6 }}
             transition={{ duration: 0.16 }}
-            className="absolute bottom-[82px] min-[420px]:bottom-[96px] left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-[#111111]/95 border border-[#555555] text-[12px] font-medium text-white whitespace-nowrap shadow-xl pointer-events-none"
+            className="absolute bottom-[82px] min-[420px]:bottom-[96px] left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-[#111111] border border-[#555555] text-[12px] font-medium text-white whitespace-nowrap pointer-events-none"
           >
             {toastMessage}
           </motion.div>
@@ -2223,13 +2365,278 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
       <FloatingActionCapsule
         mode={capsuleMode}
         actions={capsuleActions}
-        visible={(isEditing || controlsVisible) && !isClosing}
+        visible={(isEditing || (controlsVisible && !isDetailsOpen)) && !isClosing}
         ariaLabel={isEditing ? `${capsuleMode} actions` : 'Image actions'}
       />
 
-      {/* Secondary Flows (Albums, Rename, Details, PDF, Wallpaper, Vault, Delete) */}
+      {/* Native-Style Split-Screen See Details Bottom Sheet (60% height, attached to 40% image preview) */}
       <AnimatePresence>
-        {modalMode && (
+        {isDetailsOpen && !isClosing && (
+          <motion.section
+            role="dialog"
+            aria-modal="false"
+            aria-label="Image details"
+            initial={prefersReducedMotion ? { opacity: 0 } : { y: '100%' }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { y: '100%' }}
+            transition={{
+              duration: prefersReducedMotion ? 0.06 : 0.28,
+              ease: [0.22, 1, 0.36, 1],
+            }}
+            style={{ y: detailsSheetY }}
+            className="absolute inset-x-0 bottom-0 h-[60%] z-30 bg-black border-t border-[#444444]/85 rounded-t-[20px] flex flex-col overflow-hidden"
+          >
+            {/* Drag Handle & Compact Sheet Header */}
+            <div
+              onTouchStart={(e) => {
+                if (e.touches.length === 1) {
+                  detailsDragStartYRef.current = e.touches[0].clientY;
+                }
+              }}
+              onTouchMove={(e) => {
+                if (
+                  detailsDragStartYRef.current !== null &&
+                  e.touches.length === 1
+                ) {
+                  const dy = Math.max(
+                    0,
+                    e.touches[0].clientY - detailsDragStartYRef.current
+                  );
+                  detailsSheetY.set(dy);
+                }
+              }}
+              onTouchEnd={() => {
+                const dy = detailsSheetY.get();
+                detailsDragStartYRef.current = null;
+                if (dy > 64) {
+                  setModalMode(null);
+                } else {
+                  animate(detailsSheetY, 0, {
+                    duration: 0.18,
+                    ease: [0.22, 1, 0.36, 1],
+                  });
+                }
+              }}
+              className="shrink-0 px-4 pt-2.5 pb-2.5 border-b border-white/10 select-none"
+            >
+              <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-[#555555]" />
+              <div className="flex items-center justify-between">
+                <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-white">
+                  Details
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setModalMode(null)}
+                  aria-label="Close details"
+                  className="w-7 h-7 rounded-full border border-[#555555] flex items-center justify-center text-[#A0A0A0] hover:text-white hover:border-white/60 active:scale-[0.94] transition-all"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable 5-Section Metadata Body */}
+            <div
+              className="flex-1 min-h-0 overflow-y-auto no-scrollbar touch-pan-y overscroll-contain px-4 pt-3 space-y-3"
+              style={{
+                paddingBottom: 'max(24px, env(safe-area-inset-bottom))',
+                WebkitOverflowScrolling: 'touch',
+              }}
+            >
+              {/* Section 1 — Date and filename */}
+              <section className="rounded-2xl border border-[#2C2C2C] bg-[#080808] divide-y divide-white/[0.07]">
+                <div className="flex items-start gap-3 px-3.5 py-3">
+                  <Calendar
+                    className="w-4 h-4 text-[#A0A0A0] mt-0.5 shrink-0"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-medium text-[#A0A0A0]">
+                      Date &amp; time
+                    </p>
+                    <p className="mt-0.5 text-[13px] font-medium text-white">
+                      {formatDetailsDateTime(detailsTimestamp)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 px-3.5 py-3">
+                  <FileImage
+                    className="w-4 h-4 text-[#A0A0A0] mt-0.5 shrink-0"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-medium text-[#A0A0A0]">
+                      Filename
+                    </p>
+                    <p className="mt-0.5 text-[13px] font-medium text-white break-all">
+                      {currentItem.name}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 px-3.5 py-3">
+                  <MapPin
+                    className="w-4 h-4 text-[#A0A0A0] mt-0.5 shrink-0"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-medium text-[#A0A0A0]">
+                      Location
+                    </p>
+                    <p className="mt-0.5 text-[12.5px] text-[#A0A0A0]">
+                      No location metadata available
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              {/* Section 2 — Camera and image information */}
+              <section className="rounded-2xl border border-[#2C2C2C] bg-[#080808] px-3.5 py-3 space-y-2.5">
+                <div className="flex items-start gap-3">
+                  <Camera
+                    className="w-4 h-4 text-[#A0A0A0] mt-0.5 shrink-0"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-medium text-[#A0A0A0]">
+                      Camera
+                    </p>
+                    <p className="mt-0.5 text-[13px] text-white">
+                      No camera information
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/[0.07]">
+                  <div>
+                    <p className="text-[10.5px] font-medium text-[#A0A0A0]">
+                      Resolution
+                    </p>
+                    <p className="mt-0.5 text-[12.5px] font-medium text-white">
+                      {detailsMegapixelsLabel}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10.5px] font-medium text-[#A0A0A0]">
+                      Dimensions
+                    </p>
+                    <p className="mt-0.5 text-[12.5px] font-medium text-white">
+                      {detailsDimensionLabel}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10.5px] font-medium text-[#A0A0A0]">
+                      File size
+                    </p>
+                    <p className="mt-0.5 text-[12.5px] font-medium text-white">
+                      {currentItem.sizeLabel ||
+                        formatFileSize(currentItem.sizeBytes)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10.5px] font-medium text-[#A0A0A0]">
+                      Format
+                    </p>
+                    <p className="mt-0.5 text-[12.5px] font-medium text-white truncate">
+                      {detailsFormatLabel}
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              {/* Section 3 — Cloud synchronization */}
+              <section className="rounded-2xl border border-[#2C2C2C] bg-[#080808] px-3.5 py-3 flex items-start gap-3">
+                <CloudOff
+                  className="w-4 h-4 text-[#A0A0A0] mt-0.5 shrink-0"
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-medium text-[#A0A0A0]">
+                    Cloud synchronization
+                  </p>
+                  <p className="mt-0.5 text-[13px] font-medium text-white">
+                    Not backed up
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] text-[#A0A0A0]">
+                    Stored locally on this device in GalleryX
+                  </p>
+                </div>
+              </section>
+
+              {/* Section 4 — Storage location */}
+              <section className="rounded-2xl border border-[#2C2C2C] bg-[#080808] px-3.5 py-3 flex items-start gap-3">
+                <Folder
+                  className="w-4 h-4 text-[#A0A0A0] mt-0.5 shrink-0"
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-medium text-[#A0A0A0]">
+                    Storage location
+                  </p>
+                  <p className="mt-0.5 text-[13px] font-medium text-white break-all">
+                    GalleryX / {detailsAlbumName}
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] text-[#A0A0A0]">
+                    Imported {formatImportDateHeading(currentItem.importedAt)}
+                  </p>
+                </div>
+              </section>
+
+              {/* Section 5 — Album information */}
+              <section className="rounded-2xl border border-[#2C2C2C] bg-[#080808] divide-y divide-white/[0.07]">
+                <button
+                  type="button"
+                  onClick={() => setModalMode('move-album')}
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors rounded-t-2xl"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-[#A0A0A0]">
+                      Album
+                    </p>
+                    <p className="mt-0.5 text-[13px] font-medium text-white truncate">
+                      {detailsAlbumName}
+                    </p>
+                  </div>
+                  <ChevronRight
+                    className="w-4 h-4 text-[#A0A0A0] shrink-0"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2 text-[12px] text-[#A0A0A0]">
+                    <Heart
+                      className={`w-3.5 h-3.5 ${
+                        currentItem.isFavourite
+                          ? 'text-white fill-white'
+                          : 'text-[#A0A0A0]'
+                      }`}
+                      strokeWidth={1.8}
+                      aria-hidden="true"
+                    />
+                    <span>Favourite</span>
+                  </span>
+                  <span className="text-[12px] font-medium text-white">
+                    {currentItem.isFavourite ? 'Yes' : 'No'}
+                  </span>
+                </div>
+              </section>
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      {/* Secondary Flows (Albums, Rename, PDF, Wallpaper, Vault, Delete) */}
+      <AnimatePresence>
+        {modalMode && modalMode !== 'details' && (
           <ViewerSecondaryModals
             mode={modalMode}
             item={currentItem}
@@ -2245,9 +2652,17 @@ export const FullScreenImageViewer: React.FC<FullScreenImageViewerProps> = ({
               showToast(`Moved to ${albumName}`);
             }}
             onCreateAlbum={onCreateAlbum}
-            onRename={(newFullName) => {
-              onUpdateImage(currentItem.id, { name: newFullName });
+            onRename={async (newFullName) => {
+              const result = await renamePersistedMediaItem(
+                currentItem,
+                newFullName
+              );
+              if (result.ok === false) {
+                return { ok: false, error: result.error };
+              }
+              onUpdateImage(currentItem.id, { name: result.updatedItem.name });
               showToast('Renamed image');
+              return { ok: true };
             }}
             onMoveToVault={() => {
               onMoveToVault(currentItem);

@@ -3,7 +3,8 @@ export type AppScreen =
   | 'login'
   | 'home'
   | 'ai-search'
-  | 'search-history';
+  | 'search-history'
+  | 'wishlist';
 
 export type HomeTabId = 'home' | 'vault' | 'folder' | 'profile';
 
@@ -31,6 +32,15 @@ export interface SearchContextItem {
   id: string;
   query: string;
   createdAt: number;
+}
+
+export interface GalleryFolder {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  itemIds: string[];
+  coverPhotoId?: string;
 }
 
 export interface ScreenSlide {

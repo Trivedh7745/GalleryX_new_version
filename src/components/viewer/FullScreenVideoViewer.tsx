@@ -29,11 +29,14 @@ import {
   Pencil,
   Play,
   RotateCcw,
+  Share2,
   Shield,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { shareMediaItem } from '../../utils/nativeShare';
+import { WishlistButton } from '../common/WishlistButton';
 import { FloatingActionCapsule } from './FloatingActionCapsule';
 import { getCapsuleActionsForMode } from './capsuleActions';
 import {
@@ -55,8 +58,10 @@ interface FullScreenVideoViewerProps {
   videos: ImportedMediaItem[];
   initialVideoId: string;
   albums: string[];
+  wishlistIds?: Set<string>;
   onClose: () => void;
   onUpdateVideo: (id: string, patch: Partial<ImportedMediaItem>) => void;
+  onToggleWishlist?: (item: ImportedMediaItem) => void;
   onCopyToAlbum: (item: ImportedMediaItem, albumName: string) => void;
   onCreateAlbum: (albumName: string) => void;
   onMoveToVault: (item: ImportedMediaItem) => void;
@@ -87,8 +92,10 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
   videos: rawVideos,
   initialVideoId,
   albums,
+  wishlistIds,
   onClose,
   onUpdateVideo,
+  onToggleWishlist,
   onCopyToAlbum,
   onCreateAlbum,
   onMoveToVault,
@@ -955,43 +962,32 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
 
   const handleShare = async () => {
     if (!currentItem) return;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        let blob = getTransientMediaBlob(currentItem.id);
-        if (!blob && resolvedSrc) {
-          const response = await fetch(resolvedSrc);
-          blob = await response.blob();
-        }
-        if (blob) {
-          const file = new File([blob], currentItem.name, {
-            type: currentItem.mimeType || 'video/mp4',
-          });
-          if (navigator.canShare?.({ files: [file] })) {
-            await navigator.share({
-              title: currentItem.name,
-              files: [file],
-            });
-            return;
-          }
-        }
-        await navigator.share({
-          title: currentItem.name,
-          text: currentItem.name,
-        });
-        return;
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
-      }
+    const result = await shareMediaItem(currentItem);
+    if (result.message) {
+      showToast(result.message);
     }
-    showToast('Native share dialog ready on supported devices');
   };
 
   if (!currentItem) return null;
 
-  const isFavourite = Boolean(currentItem.isFavourite);
+  const isFavourite = wishlistIds
+    ? wishlistIds.has(currentItem.id) || Boolean(currentItem.isFavourite)
+    : Boolean(currentItem.isFavourite);
   const importDateLabel = formatImportDateHeading(currentItem.importedAt);
   const progressPercent =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+
+  const handleToggleWishlistAction = () => {
+    setIsMenuOpen(false);
+    setIsSpeedMenuOpen(false);
+    const nextFav = !isFavourite;
+    if (onToggleWishlist) {
+      onToggleWishlist(currentItem);
+    } else {
+      onUpdateVideo(currentItem.id, { isFavourite: nextFav });
+    }
+    showToast(nextFav ? 'Saved to Wishlist' : 'Removed from Wishlist');
+  };
 
   // Compute capsule actions via shared Image Viewer action factory so icon/label/order remain identical
   const capsuleActions = getCapsuleActionsForMode('viewer', {
@@ -1006,12 +1002,7 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
       setIsSpeedMenuOpen(false);
       void handleShare();
     },
-    onToggleFavourite: () => {
-      setIsMenuOpen(false);
-      const nextFav = !isFavourite;
-      onUpdateVideo(currentItem.id, { isFavourite: nextFav });
-      showToast(nextFav ? 'Added to favourites' : 'Removed from favourites');
-    },
+    onToggleFavourite: handleToggleWishlistAction,
     onDelete: () => {
       setIsMenuOpen(false);
       setIsSpeedMenuOpen(false);
@@ -1301,43 +1292,15 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
         {/* Loading / Buffering Indicator */}
         {(isLoading || isBuffering) && !playbackError && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="w-12 h-12 rounded-full bg-black/75 border border-white/25 backdrop-blur-sm flex items-center justify-center text-white">
+            <span className="w-12 h-12 rounded-full bg-[#0A0A0A] border border-white/25 flex items-center justify-center text-white">
               <Loader2 className="w-5 h-5 animate-spin" strokeWidth={2} />
             </span>
           </div>
         )}
 
-        {/* Center Replay Button on Completion */}
+        {/* Center Replay Icon Overlay on Video Completion */}
         {hasEnded && !isLoading && !playbackError && (
-          <button
-            type="button"
-            onTouchStart={(e) => e.stopPropagation()}
-            onTouchEnd={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onMouseUp={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              const vid = videoRef.current;
-              if (!vid) return;
-              vid.currentTime = 0;
-              setHasEnded(false);
-              vid.play().catch(() => {});
-            }}
-            aria-label="Replay video"
-            className="relative z-10 px-5 h-12 rounded-full bg-black/85 border border-white/60 backdrop-blur-md flex items-center gap-2 text-white text-[13.5px] font-semibold shadow-2xl hover:bg-white hover:text-black active:scale-95 transition-all"
-          >
-            <RotateCcw className="w-4 h-4" strokeWidth={2} />
-            <span>Replay</span>
-          </button>
-        )}
-
-        {/* Center Quick Play/Pause Indicator when paused (and controls visible) */}
-        {!hasEnded &&
-          !isLoading &&
-          !isBuffering &&
-          !playbackError &&
-          controlsVisible &&
-          !isPlaying && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
             <button
               type="button"
               onTouchStart={(e) => e.stopPropagation()}
@@ -1346,17 +1309,50 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
               onMouseUp={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
-                void togglePlayPause();
+                const vid = videoRef.current;
+                if (!vid) return;
+                vid.currentTime = 0;
+                setCurrentTime(0);
+                setHasEnded(false);
+                vid.play().catch(() => {});
               }}
-              aria-label="Play video"
-              className="relative z-10 w-14 h-14 rounded-full bg-black/75 border border-white/45 backdrop-blur-sm flex items-center justify-center text-white shadow-2xl hover:bg-white hover:text-black active:scale-95 transition-all"
+              aria-label="Replay video"
+              className="pointer-events-auto w-14 h-14 rounded-full bg-[#0A0A0A]/90 border border-white/55 flex items-center justify-center text-white hover:bg-white hover:text-black active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             >
-              <Play
-                className="w-6 h-6 translate-x-[1.5px]"
-                strokeWidth={2}
-                fill="currentColor"
-              />
+              <RotateCcw className="w-6 h-6" strokeWidth={2} aria-hidden="true" />
             </button>
+          </div>
+        )}
+
+        {/* Center Quick Play Indicator Overlay when paused (and controls visible) */}
+        {!hasEnded &&
+          !isLoading &&
+          !isBuffering &&
+          !playbackError &&
+          controlsVisible &&
+          !isPlaying && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+              <button
+                type="button"
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void togglePlayPause();
+                }}
+                aria-label="Play video"
+                className="pointer-events-auto w-14 h-14 rounded-full bg-[#0A0A0A]/90 border border-white/45 flex items-center justify-center text-white hover:bg-white hover:text-black active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              >
+                <Play
+                  className="w-6 h-6 translate-x-[1.5px]"
+                  strokeWidth={2}
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           )}
 
         {/* Double-tap ±10s Seek Visual Feedback */}
@@ -1417,7 +1413,7 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
                 type="button"
                 onClick={triggerClose}
                 aria-label="Back to gallery"
-                className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-black/75 backdrop-blur-sm flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
               >
                 <ArrowLeft
                   className="w-[18px] h-[18px]"
@@ -1426,30 +1422,60 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
                 />
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSpeedMenuOpen(false);
-                  setIsMenuOpen((prev) => !prev);
-                }}
-                aria-label="Video options"
-                aria-expanded={isMenuOpen}
-                aria-haspopup="menu"
-                className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-black/75 backdrop-blur-sm flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-              >
-                <MoreVertical
-                  className="w-[18px] h-[18px]"
-                  strokeWidth={1.9}
-                  aria-hidden="true"
+              <div className="flex items-center gap-2 pointer-events-auto">
+                <WishlistButton
+                  isWishlisted={isFavourite}
+                  onToggle={handleToggleWishlistAction}
+                  variant="toolbar"
+                  ariaLabel={
+                    isFavourite
+                      ? `Remove ${currentItem.name} from wishlist`
+                      : `Add ${currentItem.name} to wishlist`
+                  }
                 />
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSpeedMenuOpen(false);
+                    setIsMenuOpen(false);
+                    void handleShare();
+                  }}
+                  aria-label="Share video"
+                  className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <Share2
+                    className="w-[17px] h-[17px]"
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSpeedMenuOpen(false);
+                    setIsMenuOpen((prev) => !prev);
+                  }}
+                  aria-label="Video options"
+                  aria-expanded={isMenuOpen}
+                  aria-haspopup="menu"
+                  className="pointer-events-auto w-10 h-10 rounded-full border border-[#555555] bg-[#0B0B0B] flex items-center justify-center text-white hover:border-white/70 active:scale-[0.94] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <MoreVertical
+                    className="w-[18px] h-[18px]"
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
             </div>
 
             {/* Selected video import date positioned cleanly above video */}
             <div className="mt-2 flex justify-center">
               <time
                 dateTime={new Date(currentItem.importedAt).toISOString()}
-                className="text-[13px] font-semibold text-white tracking-[-0.01em] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]"
+                className="px-2.5 py-0.5 rounded-full bg-black/80 text-[13px] font-semibold text-white tracking-[-0.01em]"
               >
                 {importDateLabel}
               </time>
@@ -1463,7 +1489,7 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
         {isMenuOpen && controlsVisible && (
           <>
             <div
-              className="fixed inset-0 z-30"
+              className="absolute inset-0 z-[35]"
               onClick={() => setIsMenuOpen(false)}
               aria-hidden="true"
             />
@@ -1473,19 +1499,19 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
               initial={
                 prefersReducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.92, y: -6 }
+                  : { opacity: 0, y: -4 }
               }
-              animate={{ opacity: 1, scale: 1, y: 0 }}
+              animate={{ opacity: 1, y: 0 }}
               exit={
                 prefersReducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.94, y: -4 }
+                  : { opacity: 0, y: -4 }
               }
               transition={{
-                duration: prefersReducedMotion ? 0.06 : 0.16,
+                duration: prefersReducedMotion ? 0.06 : 0.15,
                 ease: [0.16, 1, 0.3, 1],
               }}
-              className="absolute top-[58px] min-[420px]:top-[98px] right-4 z-40 w-[224px] max-h-[calc(100%-220px)] overflow-y-auto no-scrollbar rounded-2xl bg-[#0A0A0A]/95 backdrop-blur-md border border-[#555555] shadow-[0_18px_45px_rgba(0,0,0,0.88)] origin-top-right divide-y divide-white/10"
+              className="absolute top-[58px] min-[420px]:top-[98px] right-4 z-40 w-[224px] max-h-[calc(100%-220px)] overflow-y-auto no-scrollbar rounded-2xl bg-[#0A0A0A] border border-[#555555] divide-y divide-white/10"
             >
               {menuOptions.map((option) => {
                 const Icon = option.icon;
@@ -1529,7 +1555,7 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
             onPointerDown={(e) => e.stopPropagation()}
             className="absolute inset-x-0 bottom-[68px] min-[420px]:bottom-[84px] z-30 px-4 flex justify-center pointer-events-none"
           >
-            <div className="pointer-events-auto w-full max-w-[360px] rounded-2xl bg-[#080808]/92 backdrop-blur-md border border-[#555555]/85 px-3 py-2 shadow-2xl">
+            <div className="pointer-events-auto w-full max-w-[360px] rounded-2xl bg-[#0A0A0A] border border-[#555555]/85 px-3 py-2">
               {/* Timeline Scrub Row */}
               <div className="flex items-center gap-2">
                 <span className="text-[10.5px] text-white tabular-nums w-9 shrink-0">
@@ -1656,7 +1682,7 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
                     <div
                       role="menu"
                       aria-label="Playback speed options"
-                      className="absolute bottom-9 right-9 z-40 rounded-xl bg-[#0A0A0A] border border-[#555555] p-1 flex items-center gap-1 shadow-2xl"
+                      className="absolute bottom-9 right-9 z-40 rounded-xl bg-[#0A0A0A] border border-[#555555] p-1 flex items-center gap-1"
                     >
                       {SPEED_OPTIONS.map((spd) => {
                         const isSelected = playbackSpeed === spd;
@@ -1720,7 +1746,7 @@ export const FullScreenVideoViewer: React.FC<FullScreenVideoViewerProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 6 }}
             transition={{ duration: 0.16 }}
-            className="absolute bottom-[156px] min-[420px]:bottom-[172px] left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-[#111111]/95 border border-[#555555] text-[12px] font-medium text-white whitespace-nowrap shadow-xl pointer-events-none"
+            className="absolute bottom-[156px] min-[420px]:bottom-[172px] left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-[#111111] border border-[#555555] text-[12px] font-medium text-white whitespace-nowrap pointer-events-none"
           >
             {toastMessage}
           </motion.div>

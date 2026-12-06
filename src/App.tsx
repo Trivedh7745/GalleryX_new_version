@@ -3,11 +3,15 @@ import { AnimatePresence, motion } from 'motion/react';
 import { SplashScreen } from './screens/SplashScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { HomeScreen } from './screens/HomeScreen';
+import { WishlistScreen } from './screens/WishlistScreen';
 import { AISearchScreen } from './screens/AISearchScreen';
 import { SearchHistoryScreen } from './screens/SearchHistoryScreen';
 import { PreviewSlideSwitcher } from './components/common/PreviewSlideSwitcher';
 import { FullScreenImageViewer } from './components/viewer/FullScreenImageViewer';
 import { FullScreenVideoViewer } from './components/viewer/FullScreenVideoViewer';
+import { DocumentViewerRouter } from './components/viewer/documents/DocumentViewerRouter';
+import type { BulkDeleteResult } from './components/common/DeleteConfirmationModal';
+import { WishlistRepository } from './utils/wishlistRepository';
 import {
   loadRecentSearchContexts,
   removeSearchContext,
@@ -15,6 +19,7 @@ import {
   upsertSearchContext,
 } from './utils/searchHistory';
 import {
+  classifyImportCategory,
   groupItemsByImportDate,
   sortImportedItemsByCategory,
 } from './utils/importClassifier';
@@ -22,14 +27,25 @@ import {
   getTransientMediaBlob,
   loadPersistedAlbums,
   loadPersistedGalleryMedia,
+  persistFolderCoverBlob,
   persistMediaItem,
   persistMediaItemsBatch,
   registerTransientMediaBlob,
+  removePersistedFolderCoverBlob,
   removePersistedMediaItem,
+  removePersistedMediaItemsBatch,
   savePersistedAlbums,
+  setPersistedMediaFolderOnlyBatch,
 } from './utils/mediaStorage';
+import {
+  createFolderRecord,
+  loadPersistedFolders,
+  savePersistedFolders,
+} from './utils/folderStorage';
 import type {
   AppScreen,
+  GalleryFolder,
+  HomeTabId,
   ImportedMediaItem,
   SearchContextItem,
 } from './types/navigation';
@@ -38,8 +54,9 @@ const IPhoneStatusBar: React.FC<{ overlayMode?: boolean }> = ({
   overlayMode = false,
 }) => (
   <div
-    className={`hidden min-[420px]:grid grid-cols-[1fr_auto_1fr] items-center px-6 pt-3 pb-2 text-[12px] font-semibold text-white select-none shrink-0 pointer-events-none relative ${overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
-      }`}
+    className={`hidden min-[420px]:grid grid-cols-[1fr_auto_1fr] items-center px-6 pt-3 pb-2 text-[12px] font-semibold text-white select-none shrink-0 pointer-events-none relative ${
+      overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
+    }`}
     aria-hidden="true"
   >
     {/* Left iOS Time */}
@@ -94,8 +111,9 @@ const IPhoneHomeIndicator: React.FC<{ overlayMode?: boolean }> = ({
   overlayMode = false,
 }) => (
   <div
-    className={`hidden min-[420px]:flex items-center justify-center h-6 shrink-0 pointer-events-none relative ${overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
-      }`}
+    className={`hidden min-[420px]:flex items-center justify-center h-6 shrink-0 pointer-events-none relative ${
+      overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-[35]'
+    }`}
     aria-hidden="true"
   >
     <span className="w-[122px] h-[4.5px] rounded-full bg-white/85" />
@@ -111,10 +129,26 @@ export default function App() {
     loadRecentSearchContexts()
   );
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
+  const [activeHomeTab, setActiveHomeTab] = useState<HomeTabId>('home');
+  const [isVaultUnlocked, setIsVaultUnlocked] = useState(false);
+  const [searchScope, setSearchScope] = useState<'gallery' | 'vault'>('gallery');
+  const [viewerSource, setViewerSource] = useState<'gallery' | 'vault' | 'folder'>('gallery');
+  const [viewerFolderId, setViewerFolderId] = useState<string | null>(null);
   const [importedItems, setImportedItems] = useState<ImportedMediaItem[]>([]);
-  const [, setVaultItems] = useState<ImportedMediaItem[]>([]);
+  const [vaultItems, setVaultItems] = useState<ImportedMediaItem[]>([]);
+  const [folderMediaItems, setFolderMediaItems] = useState<ImportedMediaItem[]>([]);
+  const [folders, setFolders] = useState<GalleryFolder[]>(() =>
+    loadPersistedFolders()
+  );
+  const [folderCoverUrls, setFolderCoverUrls] = useState<Record<string, string>>(
+    {}
+  );
+  const [openedFolderId, setOpenedFolderId] = useState<string | null>(null);
   const [albums, setAlbums] = useState<string[]>(() =>
     loadPersistedAlbums(DEFAULT_ALBUMS)
+  );
+  const [wishlistIds, setWishlistIds] = useState<Set<string>>(
+    () => new Set(WishlistRepository.getAllIds())
   );
   const [selectedMedia, setSelectedMedia] = useState<ImportedMediaItem | null>(
     null
@@ -124,6 +158,9 @@ export default function App() {
     null
   );
   const [videoViewerOpen, setVideoViewerOpen] = useState(false);
+  const [selectedDocument, setSelectedDocument] =
+    useState<ImportedMediaItem | null>(null);
+  const [documentViewerOpen, setDocumentViewerOpen] = useState(false);
   const [viewerOriginRect, setViewerOriginRect] = useState<DOMRect | null>(
     null
   );
@@ -133,10 +170,21 @@ export default function App() {
   const [undoDeleted, setUndoDeleted] = useState<{
     item: ImportedMediaItem;
     reopenTarget: 'image' | 'video' | null;
+    fromVault: boolean;
+    fromFolderOnly: boolean;
+    fromFolderIds: string[];
   } | null>(null);
 
   const importedItemsRef = useRef<ImportedMediaItem[]>([]);
   importedItemsRef.current = importedItems;
+  const vaultItemsRef = useRef<ImportedMediaItem[]>([]);
+  vaultItemsRef.current = vaultItems;
+  const folderMediaItemsRef = useRef<ImportedMediaItem[]>([]);
+  folderMediaItemsRef.current = folderMediaItems;
+  const foldersRef = useRef<GalleryFolder[]>(folders);
+  foldersRef.current = folders;
+  const folderCoverUrlsRef = useRef<Record<string, string>>({});
+  folderCoverUrlsRef.current = folderCoverUrls;
   const undoTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const savedScrollTopRef = useRef(0);
@@ -144,26 +192,74 @@ export default function App() {
   // Hydrate persisted media & import dates from IndexedDB on app start
   useEffect(() => {
     let active = true;
-    loadPersistedGalleryMedia().then(({ galleryItems, vaultItems }) => {
-      if (!active) {
-        galleryItems.forEach((i) => i.previewUrl && URL.revokeObjectURL(i.previewUrl));
-        vaultItems.forEach((i) => i.previewUrl && URL.revokeObjectURL(i.previewUrl));
-        return;
-      }
-      if (galleryItems.length > 0) {
-        setImportedItems((prev) => {
-          const existingIds = new Set(prev.map((p) => p.id));
-          const merged = [
+    loadPersistedGalleryMedia().then(
+      ({
+        galleryItems,
+        vaultItems,
+        folderMediaItems: persistedFolderItems,
+        folderCoverUrls: persistedCoverUrls,
+      }) => {
+        if (!active) {
+          galleryItems.forEach((i) => i.previewUrl && URL.revokeObjectURL(i.previewUrl));
+          vaultItems.forEach((i) => i.previewUrl && URL.revokeObjectURL(i.previewUrl));
+          persistedFolderItems.forEach(
+            (i) => i.previewUrl && URL.revokeObjectURL(i.previewUrl)
+          );
+          Object.values(persistedCoverUrls).forEach((url) => URL.revokeObjectURL(url));
+          return;
+        }
+        const mergedWishlistIds = new Set(
+          WishlistRepository.hydrateFromMediaItems([
+            ...galleryItems,
+            ...persistedFolderItems,
+          ])
+        );
+        setWishlistIds(mergedWishlistIds);
+        const syncFav = (item: ImportedMediaItem) => {
+          const isSaved = mergedWishlistIds.has(item.id) || Boolean(item.isFavourite);
+          return item.isFavourite === isSaved ? item : { ...item, isFavourite: isSaved };
+        };
+        const syncedGalleryItems = galleryItems.map(syncFav);
+        const syncedFolderItems = persistedFolderItems.map(syncFav);
+
+        if (syncedGalleryItems.length > 0) {
+          setImportedItems((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const merged = [
+              ...prev,
+              ...syncedGalleryItems.filter((g) => !existingIds.has(g.id)),
+            ];
+            return sortImportedItemsByCategory(merged);
+          });
+        }
+        if (syncedFolderItems.length > 0) {
+          setFolderMediaItems((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const merged = [
+              ...prev,
+              ...syncedFolderItems.filter((f) => !existingIds.has(f.id)),
+            ];
+            return sortImportedItemsByCategory(merged);
+          });
+        }
+        if (vaultItems.length > 0) {
+          setVaultItems((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const merged = [
+              ...prev,
+              ...vaultItems.filter((v) => !existingIds.has(v.id)),
+            ];
+            return sortImportedItemsByCategory(merged);
+          });
+        }
+        if (Object.keys(persistedCoverUrls).length > 0) {
+          setFolderCoverUrls((prev) => ({
+            ...persistedCoverUrls,
             ...prev,
-            ...galleryItems.filter((g) => !existingIds.has(g.id)),
-          ];
-          return sortImportedItemsByCategory(merged);
-        });
+          }));
+        }
       }
-      if (vaultItems.length > 0) {
-        setVaultItems(vaultItems);
-      }
-    });
+    );
 
     return () => {
       active = false;
@@ -175,20 +271,56 @@ export default function App() {
           URL.revokeObjectURL(item.previewUrl);
         }
       });
+      folderMediaItemsRef.current.forEach((item) => {
+        if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      });
+      vaultItemsRef.current.forEach((item) => {
+        if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      });
+      Object.values(folderCoverUrlsRef.current).forEach((url) => {
+        URL.revokeObjectURL(url);
+      });
     };
   }, []);
+
+  const allGalleryAndFolderItems = useMemo(
+    () => [...importedItems, ...folderMediaItems],
+    [folderMediaItems, importedItems]
+  );
+
+  const viewerCollection = useMemo(() => {
+    if (viewerSource === 'vault') return vaultItems;
+    if (viewerSource === 'folder') {
+      const targetFolder = folders.find((f) => f.id === viewerFolderId);
+      if (!targetFolder) return allGalleryAndFolderItems;
+      const folderIdSet = new Set(targetFolder.itemIds);
+      return allGalleryAndFolderItems.filter((item) => folderIdSet.has(item.id));
+    }
+    return importedItems;
+  }, [
+    allGalleryAndFolderItems,
+    folders,
+    importedItems,
+    vaultItems,
+    viewerFolderId,
+    viewerSource,
+  ]);
 
   const activeSelectedMedia = useMemo(() => {
     if (!selectedMedia) return null;
     return (
-      importedItems.find((item) => item.id === selectedMedia.id) ||
+      viewerCollection.find((item) => item.id === selectedMedia.id) ||
       selectedMedia
     );
-  }, [importedItems, selectedMedia]);
+  }, [selectedMedia, viewerCollection]);
 
   const viewerImages = useMemo(() => {
     const grouped = groupItemsByImportDate(
-      importedItems.filter((item) => item.category === 'images')
+      viewerCollection.filter((item) => item.category === 'images')
     ).flatMap((group) => group.items);
     if (
       activeSelectedMedia &&
@@ -197,19 +329,19 @@ export default function App() {
       return [activeSelectedMedia, ...grouped];
     }
     return grouped;
-  }, [activeSelectedMedia, importedItems]);
+  }, [activeSelectedMedia, viewerCollection]);
 
   const activeSelectedVideo = useMemo(() => {
     if (!selectedVideo) return null;
     return (
-      importedItems.find((item) => item.id === selectedVideo.id) ||
+      viewerCollection.find((item) => item.id === selectedVideo.id) ||
       selectedVideo
     );
-  }, [importedItems, selectedVideo]);
+  }, [selectedVideo, viewerCollection]);
 
   const viewerVideos = useMemo(() => {
     const grouped = groupItemsByImportDate(
-      importedItems.filter((item) => item.category === 'videos')
+      viewerCollection.filter((item) => item.category === 'videos')
     ).flatMap((group) => group.items);
     if (
       activeSelectedVideo &&
@@ -218,36 +350,105 @@ export default function App() {
       return [activeSelectedVideo, ...grouped];
     }
     return grouped;
-  }, [activeSelectedVideo, importedItems]);
+  }, [activeSelectedVideo, viewerCollection]);
+
+  const activeSelectedDocument = useMemo(() => {
+    if (!selectedDocument) return null;
+    return (
+      viewerCollection.find((item) => item.id === selectedDocument.id) ||
+      selectedDocument
+    );
+  }, [selectedDocument, viewerCollection]);
+
+  const resolveViewerContext = useCallback(
+    (
+      mediaId: string,
+      explicitSource?: 'gallery' | 'vault' | 'folder'
+    ): { source: 'gallery' | 'vault' | 'folder'; folderId: string | null } => {
+      if (explicitSource === 'folder') {
+        const matchedFolder =
+          (openedFolderId &&
+            foldersRef.current.find((f) => f.id === openedFolderId)) ||
+          foldersRef.current.find((f) => f.itemIds.includes(mediaId));
+        return { source: 'folder', folderId: matchedFolder?.id ?? null };
+      }
+      if (explicitSource) {
+        return { source: explicitSource, folderId: null };
+      }
+      if (vaultItemsRef.current.some((item) => item.id === mediaId)) {
+        return { source: 'vault', folderId: null };
+      }
+      if (folderMediaItemsRef.current.some((item) => item.id === mediaId)) {
+        const matchedFolder = foldersRef.current.find((f) =>
+          f.itemIds.includes(mediaId)
+        );
+        return { source: 'folder', folderId: matchedFolder?.id ?? null };
+      }
+      return { source: 'gallery', folderId: null };
+    },
+    [openedFolderId]
+  );
 
   const handleImagePress = useCallback(
     (
       media: ImportedMediaItem,
       originRect?: DOMRect | null,
-      aspectRatio?: number
+      aspectRatio?: number,
+      source?: 'gallery' | 'vault' | 'folder'
     ) => {
       if (scrollContainerRef.current) {
         savedScrollTopRef.current = scrollContainerRef.current.scrollTop;
       }
+      const ctx = resolveViewerContext(media.id, source);
+      setViewerSource(ctx.source);
+      setViewerFolderId(ctx.folderId);
       setVideoViewerOpen(false);
       setSelectedVideo(null);
+      setDocumentViewerOpen(false);
+      setSelectedDocument(null);
       setSelectedMedia(media);
       setViewerOriginRect(originRect ?? null);
       setViewerAspectRatio(aspectRatio);
       setViewerOpen(true);
     },
-    []
+    [resolveViewerContext]
   );
 
-  const handleVideoPress = useCallback((media: ImportedMediaItem) => {
-    if (scrollContainerRef.current) {
-      savedScrollTopRef.current = scrollContainerRef.current.scrollTop;
-    }
-    setViewerOpen(false);
-    setSelectedMedia(null);
-    setSelectedVideo(media);
-    setVideoViewerOpen(true);
-  }, []);
+  const handleVideoPress = useCallback(
+    (media: ImportedMediaItem, source?: 'gallery' | 'vault' | 'folder') => {
+      if (scrollContainerRef.current) {
+        savedScrollTopRef.current = scrollContainerRef.current.scrollTop;
+      }
+      const ctx = resolveViewerContext(media.id, source);
+      setViewerSource(ctx.source);
+      setViewerFolderId(ctx.folderId);
+      setViewerOpen(false);
+      setSelectedMedia(null);
+      setDocumentViewerOpen(false);
+      setSelectedDocument(null);
+      setSelectedVideo(media);
+      setVideoViewerOpen(true);
+    },
+    [resolveViewerContext]
+  );
+
+  const handleDocumentPress = useCallback(
+    (media: ImportedMediaItem, source?: 'gallery' | 'vault' | 'folder') => {
+      if (scrollContainerRef.current) {
+        savedScrollTopRef.current = scrollContainerRef.current.scrollTop;
+      }
+      const ctx = resolveViewerContext(media.id, source);
+      setViewerSource(ctx.source);
+      setViewerFolderId(ctx.folderId);
+      setViewerOpen(false);
+      setSelectedMedia(null);
+      setVideoViewerOpen(false);
+      setSelectedVideo(null);
+      setSelectedDocument(media);
+      setDocumentViewerOpen(true);
+    },
+    [resolveViewerContext]
+  );
 
   const handleCloseViewer = useCallback(() => {
     setViewerOpen(false);
@@ -261,11 +462,21 @@ export default function App() {
     setSelectedVideo(null);
   }, []);
 
+  const handleCloseDocumentViewer = useCallback(() => {
+    setDocumentViewerOpen(false);
+    setSelectedDocument(null);
+  }, []);
+
   useLayoutEffect(() => {
-    if (!viewerOpen && !videoViewerOpen && scrollContainerRef.current) {
+    if (
+      !viewerOpen &&
+      !videoViewerOpen &&
+      !documentViewerOpen &&
+      scrollContainerRef.current
+    ) {
       scrollContainerRef.current.scrollTop = savedScrollTopRef.current;
     }
-  }, [viewerOpen, videoViewerOpen]);
+  }, [viewerOpen, videoViewerOpen, documentViewerOpen]);
 
   const getThumbnailRect = useCallback((imageId: string): DOMRect | null => {
     const nodes = document.querySelectorAll<HTMLElement>('[data-gallery-thumb-id]');
@@ -286,18 +497,277 @@ export default function App() {
     );
   }, []);
 
-  const handleUpdateImage = useCallback(
-    (id: string, patch: Partial<ImportedMediaItem>) => {
-      setImportedItems((prev) =>
-        prev.map((item) => {
-          if (item.id !== id) return item;
-          const updated = { ...item, ...patch };
-          void persistMediaItem(updated, { inVault: false });
-          return updated;
+  const handleImportVaultItems = useCallback((newItems: ImportedMediaItem[]) => {
+    if (newItems.length === 0) return;
+    void persistMediaItemsBatch(newItems, true);
+    setVaultItems((prev) =>
+      sortImportedItemsByCategory([...newItems, ...prev])
+    );
+  }, []);
+
+  const updateFolders = useCallback(
+    (updater: (prev: GalleryFolder[]) => GalleryFolder[]): GalleryFolder[] => {
+      const next = updater(foldersRef.current);
+      foldersRef.current = next;
+      setFolders(next);
+      savePersistedFolders(next);
+      return next;
+    },
+    []
+  );
+
+  const promoteFolderOnlyIdsToHome = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const targetSet = new Set(ids);
+    const toPromote = folderMediaItemsRef.current.filter((entry) =>
+      targetSet.has(entry.id)
+    );
+    if (toPromote.length === 0) return;
+    const promotedIds = toPromote.map((entry) => entry.id);
+    const promotedSet = new Set(promotedIds);
+    void setPersistedMediaFolderOnlyBatch(promotedIds, false);
+    setFolderMediaItems((prev) =>
+      prev.filter((entry) => !promotedSet.has(entry.id))
+    );
+    setImportedItems((prev) => {
+      const existing = new Set(prev.map((entry) => entry.id));
+      return sortImportedItemsByCategory([
+        ...toPromote.filter((entry) => !existing.has(entry.id)),
+        ...prev,
+      ]);
+    });
+  }, []);
+
+  const handleCreateFolder = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const folder = createFolderRecord(trimmed);
+      updateFolders((prev) => [folder, ...prev]);
+    },
+    [updateFolders]
+  );
+
+  const handleRenameFolder = useCallback(
+    (folderId: string, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      const now = Date.now();
+      updateFolders((prev) =>
+        prev.map((folder) =>
+          folder.id === folderId
+            ? { ...folder, name: trimmed, updatedAt: now }
+            : folder
+        )
+      );
+    },
+    [updateFolders]
+  );
+
+  const handleImportToFolder = useCallback(
+    (folderId: string, newItems: ImportedMediaItem[]) => {
+      if (newItems.length === 0) return;
+      void persistMediaItemsBatch(newItems, false, true);
+      setFolderMediaItems((prev) =>
+        sortImportedItemsByCategory([...newItems, ...prev])
+      );
+      const newIds = newItems.map((item) => item.id);
+      const now = Date.now();
+      updateFolders((prev) =>
+        prev.map((folder) => {
+          if (folder.id !== folderId) return folder;
+          const mergedIds = Array.from(new Set([...newIds, ...folder.itemIds]));
+          return { ...folder, itemIds: mergedIds, updatedAt: now };
         })
       );
     },
+    [updateFolders]
+  );
+
+  const handleRemoveItemsFromFolder = useCallback(
+    (folderId: string, itemIds: string[]) => {
+      if (itemIds.length === 0) return;
+      const removeSet = new Set(itemIds);
+      const now = Date.now();
+      const nextFolders = updateFolders((prev) =>
+        prev.map((folder) =>
+          folder.id === folderId
+            ? {
+                ...folder,
+                itemIds: folder.itemIds.filter((id) => !removeSet.has(id)),
+                updatedAt: now,
+              }
+            : folder
+        )
+      );
+
+      // Keep files safe: if a folder-only file is no longer in any folder, promote to Home gallery
+      const stillInAnyFolder = new Set(nextFolders.flatMap((f) => f.itemIds));
+      const orphanedIds = itemIds.filter((id) => !stillInAnyFolder.has(id));
+      promoteFolderOnlyIdsToHome(orphanedIds);
+    },
+    [promoteFolderOnlyIdsToHome, updateFolders]
+  );
+
+  const handleMoveItemsToFolder = useCallback(
+    (fromFolderId: string, toFolderId: string, itemIds: string[]) => {
+      if (itemIds.length === 0 || fromFolderId === toFolderId) return;
+      const moveSet = new Set(itemIds);
+      const now = Date.now();
+      updateFolders((prev) =>
+        prev.map((folder) => {
+          if (folder.id === fromFolderId) {
+            return {
+              ...folder,
+              itemIds: folder.itemIds.filter((id) => !moveSet.has(id)),
+              updatedAt: now,
+            };
+          }
+          if (folder.id === toFolderId) {
+            const mergedIds = Array.from(
+              new Set([...itemIds, ...folder.itemIds])
+            );
+            return { ...folder, itemIds: mergedIds, updatedAt: now };
+          }
+          return folder;
+        })
+      );
+    },
+    [updateFolders]
+  );
+
+  const handleMoveItemsToHomeGallery = useCallback(
+    (fromFolderId: string, itemIds: string[]) => {
+      if (itemIds.length === 0) return;
+      const moveSet = new Set(itemIds);
+      const now = Date.now();
+      updateFolders((prev) =>
+        prev.map((folder) =>
+          folder.id === fromFolderId
+            ? {
+                ...folder,
+                itemIds: folder.itemIds.filter((id) => !moveSet.has(id)),
+                updatedAt: now,
+              }
+            : folder
+        )
+      );
+      promoteFolderOnlyIdsToHome(itemIds);
+    },
+    [promoteFolderOnlyIdsToHome, updateFolders]
+  );
+
+  const handleCreateFolderAndMoveItems = useCallback(
+    (fromFolderId: string, newFolderName: string, itemIds: string[]) => {
+      const trimmed = newFolderName.trim();
+      if (!trimmed) return;
+      const moveSet = new Set(itemIds);
+      const now = Date.now();
+      const newFolder: GalleryFolder = {
+        ...createFolderRecord(trimmed),
+        itemIds: Array.from(new Set(itemIds)),
+      };
+      updateFolders((prev) => [
+        newFolder,
+        ...prev.map((folder) =>
+          folder.id === fromFolderId
+            ? {
+                ...folder,
+                itemIds: folder.itemIds.filter((id) => !moveSet.has(id)),
+                updatedAt: now,
+              }
+            : folder
+        ),
+      ]);
+    },
+    [updateFolders]
+  );
+
+  const handleUpdateImage = useCallback(
+    (id: string, patch: Partial<ImportedMediaItem>) => {
+      const isVaultItem = vaultItemsRef.current.some((item) => item.id === id);
+      const isFolderOnlyItem =
+        !isVaultItem &&
+        folderMediaItemsRef.current.some((item) => item.id === id);
+
+      if (typeof patch.isFavourite === 'boolean' && !isVaultItem) {
+        const nextSet = WishlistRepository.setSaved(id, patch.isFavourite);
+        setWishlistIds(new Set(nextSet));
+      }
+      if (isVaultItem) {
+        setVaultItems((prev) =>
+          prev.map((item) => {
+            if (item.id !== id) return item;
+            const updated = { ...item, ...patch };
+            void persistMediaItem(updated, { inVault: true });
+            return updated;
+          })
+        );
+      } else if (isFolderOnlyItem) {
+        setFolderMediaItems((prev) =>
+          prev.map((item) => {
+            if (item.id !== id) return item;
+            const updated = { ...item, ...patch };
+            void persistMediaItem(updated, { inVault: false, folderOnly: true });
+            return updated;
+          })
+        );
+      } else {
+        setImportedItems((prev) =>
+          prev.map((item) => {
+            if (item.id !== id) return item;
+            const updated = { ...item, ...patch };
+            void persistMediaItem(updated, { inVault: false });
+            return updated;
+          })
+        );
+      }
+    },
     []
+  );
+
+  const handleToggleWishlist = useCallback(
+    (item: ImportedMediaItem) => {
+      const isVaultItem = vaultItemsRef.current.some(
+        (entry) => entry.id === item.id
+      );
+      const isFolderOnlyItem =
+        !isVaultItem &&
+        folderMediaItemsRef.current.some((entry) => entry.id === item.id);
+
+      const nextSaved = !(wishlistIds.has(item.id) || Boolean(item.isFavourite));
+      const nextSet = WishlistRepository.setSaved(item.id, nextSaved);
+      setWishlistIds(new Set(nextSet));
+      if (isVaultItem) {
+        setVaultItems((prev) =>
+          prev.map((entry) => {
+            if (entry.id !== item.id) return entry;
+            const updated = { ...entry, isFavourite: nextSaved };
+            void persistMediaItem(updated, { inVault: true });
+            return updated;
+          })
+        );
+      } else if (isFolderOnlyItem) {
+        setFolderMediaItems((prev) =>
+          prev.map((entry) => {
+            if (entry.id !== item.id) return entry;
+            const updated = { ...entry, isFavourite: nextSaved };
+            void persistMediaItem(updated, { inVault: false, folderOnly: true });
+            return updated;
+          })
+        );
+      } else {
+        setImportedItems((prev) =>
+          prev.map((entry) => {
+            if (entry.id !== item.id) return entry;
+            const updated = { ...entry, isFavourite: nextSaved };
+            void persistMediaItem(updated, { inVault: false });
+            return updated;
+          })
+        );
+      }
+    },
+    [wishlistIds]
   );
 
   const handleCreateAlbum = useCallback((albumName: string) => {
@@ -330,25 +800,285 @@ export default function App() {
     []
   );
 
-  const handleMoveToVault = useCallback((item: ImportedMediaItem) => {
-    void persistMediaItem(item, { inVault: true });
-    setVaultItems((prev) => [item, ...prev]);
-    setImportedItems((prev) => prev.filter((entry) => entry.id !== item.id));
-  }, []);
+  const handleMoveToVault = useCallback(
+    (item: ImportedMediaItem) => {
+      const nextSet = WishlistRepository.remove(item.id);
+      setWishlistIds(new Set(nextSet));
+      const vaultEntry = { ...item, isFavourite: false };
+      void persistMediaItem(vaultEntry, { inVault: true });
+      setVaultItems((prev) => {
+        if (prev.some((entry) => entry.id === item.id)) return prev;
+        return sortImportedItemsByCategory([vaultEntry, ...prev]);
+      });
+      setImportedItems((prev) => prev.filter((entry) => entry.id !== item.id));
+      setFolderMediaItems((prev) =>
+        prev.filter((entry) => entry.id !== item.id)
+      );
+      if (foldersRef.current.some((f) => f.itemIds.includes(item.id))) {
+        updateFolders((prev) =>
+          prev.map((folder) =>
+            folder.itemIds.includes(item.id)
+              ? {
+                  ...folder,
+                  itemIds: folder.itemIds.filter((id) => id !== item.id),
+                }
+              : folder
+          )
+        );
+      }
+    },
+    [updateFolders]
+  );
+
+  const handleBulkDeleteItems = useCallback(
+    async (itemsToDelete: ImportedMediaItem[]): Promise<BulkDeleteResult> => {
+      const targetIds = itemsToDelete.map((i) => i.id);
+      const storageResult = await removePersistedMediaItemsBatch(targetIds);
+
+      if (storageResult.deletedIds.length > 0) {
+        const deletedSet = new Set(storageResult.deletedIds);
+        const nextSet = WishlistRepository.removeMany(storageResult.deletedIds);
+        setWishlistIds(new Set(nextSet));
+
+        for (const item of itemsToDelete) {
+          if (deletedSet.has(item.id) && item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+        }
+
+        setImportedItems((prev) =>
+          prev.filter((entry) => !deletedSet.has(entry.id))
+        );
+        setFolderMediaItems((prev) =>
+          prev.filter((entry) => !deletedSet.has(entry.id))
+        );
+        setVaultItems((prev) =>
+          prev.filter((entry) => !deletedSet.has(entry.id))
+        );
+        if (
+          foldersRef.current.some((f) =>
+            f.itemIds.some((id) => deletedSet.has(id))
+          )
+        ) {
+          updateFolders((prev) =>
+            prev.map((folder) =>
+              folder.itemIds.some((id) => deletedSet.has(id))
+                ? {
+                    ...folder,
+                    itemIds: folder.itemIds.filter((id) => !deletedSet.has(id)),
+                  }
+                : folder
+            )
+          );
+        }
+
+        if (selectedMedia && deletedSet.has(selectedMedia.id)) {
+          setViewerOpen(false);
+          setSelectedMedia(null);
+        }
+        if (selectedVideo && deletedSet.has(selectedVideo.id)) {
+          setVideoViewerOpen(false);
+          setSelectedVideo(null);
+        }
+        if (selectedDocument && deletedSet.has(selectedDocument.id)) {
+          setDocumentViewerOpen(false);
+          setSelectedDocument(null);
+        }
+      }
+
+      return {
+        ok: storageResult.failedIds.length === 0,
+        deletedIds: storageResult.deletedIds,
+        failedIds: storageResult.failedIds,
+        error: storageResult.error,
+      };
+    },
+    [selectedDocument, selectedMedia, selectedVideo, updateFolders]
+  );
+
+  const handleDeleteFolders = useCallback(
+    async (targetFolders: GalleryFolder[], deleteMediaFiles: boolean) => {
+      if (targetFolders.length === 0) return;
+      const deleteFolderSet = new Set(targetFolders.map((f) => f.id));
+      const nextFolders = updateFolders((prev) =>
+        prev.filter((folder) => !deleteFolderSet.has(folder.id))
+      );
+
+      // Clean up custom cover blobs for deleted folders
+      const coverIdsToDelete = targetFolders
+        .map((folder) => folder.coverPhotoId)
+        .filter((id): id is string => Boolean(id));
+      if (coverIdsToDelete.length > 0) {
+        setFolderCoverUrls((prev) => {
+          const next = { ...prev };
+          for (const coverId of coverIdsToDelete) {
+            if (next[coverId]) {
+              URL.revokeObjectURL(next[coverId]);
+              delete next[coverId];
+            }
+          }
+          return next;
+        });
+        for (const coverId of coverIdsToDelete) {
+          void removePersistedFolderCoverBlob(coverId);
+        }
+      }
+
+      if (openedFolderId && deleteFolderSet.has(openedFolderId)) {
+        setOpenedFolderId(null);
+      }
+
+      const containedIds = Array.from(
+        new Set(targetFolders.flatMap((folder) => folder.itemIds))
+      );
+      if (containedIds.length === 0) return;
+
+      if (deleteMediaFiles) {
+        const known = [
+          ...importedItemsRef.current,
+          ...folderMediaItemsRef.current,
+        ];
+        const idSet = new Set(containedIds);
+        const itemsToDelete = known.filter((entry) => idSet.has(entry.id));
+        if (itemsToDelete.length > 0) {
+          await handleBulkDeleteItems(itemsToDelete);
+        }
+      } else {
+        const stillInRemainingFolder = new Set(
+          nextFolders.flatMap((folder) => folder.itemIds)
+        );
+        const orphanedIds = containedIds.filter(
+          (id) => !stillInRemainingFolder.has(id)
+        );
+        promoteFolderOnlyIdsToHome(orphanedIds);
+      }
+    },
+    [
+      handleBulkDeleteItems,
+      openedFolderId,
+      promoteFolderOnlyIdsToHome,
+      updateFolders,
+    ]
+  );
+
+  const handleSetFolderCover = useCallback(
+    async (folderId: string, file: File) => {
+      if (!file || file.size <= 0) return;
+      if (classifyImportCategory(file, 'photos') !== 'images') return;
+
+      const targetFolder = foldersRef.current.find((f) => f.id === folderId);
+      if (!targetFolder) return;
+
+      const coverId = `folder-cover-${folderId}-${Date.now()}`;
+      const coverUrl = await persistFolderCoverBlob(coverId, file);
+      if (!coverUrl) return;
+
+      const previousCoverId = targetFolder.coverPhotoId;
+      setFolderCoverUrls((prev) => {
+        const next = { ...prev, [coverId]: coverUrl };
+        if (previousCoverId && next[previousCoverId]) {
+          URL.revokeObjectURL(next[previousCoverId]);
+          delete next[previousCoverId];
+        }
+        return next;
+      });
+      if (previousCoverId) {
+        void removePersistedFolderCoverBlob(previousCoverId);
+      }
+
+      const now = Date.now();
+      updateFolders((prev) =>
+        prev.map((folder) =>
+          folder.id === folderId
+            ? { ...folder, coverPhotoId: coverId, updatedAt: now }
+            : folder
+        )
+      );
+    },
+    [updateFolders]
+  );
+
+  const handleResetFolderCover = useCallback(
+    (folderId: string) => {
+      const targetFolder = foldersRef.current.find((f) => f.id === folderId);
+      if (!targetFolder?.coverPhotoId) return;
+
+      const oldCoverId = targetFolder.coverPhotoId;
+      setFolderCoverUrls((prev) => {
+        if (!prev[oldCoverId]) return prev;
+        const next = { ...prev };
+        URL.revokeObjectURL(next[oldCoverId]);
+        delete next[oldCoverId];
+        return next;
+      });
+      void removePersistedFolderCoverBlob(oldCoverId);
+
+      const now = Date.now();
+      updateFolders((prev) =>
+        prev.map((folder) =>
+          folder.id === folderId
+            ? { ...folder, coverPhotoId: undefined, updatedAt: now }
+            : folder
+        )
+      );
+    },
+    [updateFolders]
+  );
 
   const handleRemoveFromGalleryX = useCallback(
     (item: ImportedMediaItem) => {
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
-      const remainingCategoryCount = importedItemsRef.current.filter(
+      const isVaultItem = vaultItemsRef.current.some(
+        (entry) => entry.id === item.id
+      );
+      const isFolderOnlyItem =
+        !isVaultItem &&
+        folderMediaItemsRef.current.some((entry) => entry.id === item.id);
+      const sourceList = isVaultItem
+        ? vaultItemsRef.current
+        : isFolderOnlyItem
+          ? folderMediaItemsRef.current
+          : importedItemsRef.current;
+      const remainingCategoryCount = sourceList.filter(
         (entry) => entry.category === item.category && entry.id !== item.id
       ).length;
+      const linkedFolderIds = isVaultItem
+        ? []
+        : foldersRef.current
+            .filter((folder) => folder.itemIds.includes(item.id))
+            .map((folder) => folder.id);
 
+      const nextSet = WishlistRepository.remove(item.id);
+      setWishlistIds(new Set(nextSet));
       void removePersistedMediaItem(item.id);
-      setImportedItems((prev) => prev.filter((entry) => entry.id !== item.id));
+      if (isVaultItem) {
+        setVaultItems((prev) => prev.filter((entry) => entry.id !== item.id));
+      } else if (isFolderOnlyItem) {
+        setFolderMediaItems((prev) =>
+          prev.filter((entry) => entry.id !== item.id)
+        );
+      } else {
+        setImportedItems((prev) => prev.filter((entry) => entry.id !== item.id));
+      }
+      if (linkedFolderIds.length > 0) {
+        updateFolders((prev) =>
+          prev.map((folder) =>
+            folder.itemIds.includes(item.id)
+              ? {
+                  ...folder,
+                  itemIds: folder.itemIds.filter((id) => id !== item.id),
+                }
+              : folder
+          )
+        );
+      }
       setUndoDeleted({
         item,
+        fromVault: isVaultItem,
+        fromFolderOnly: isFolderOnlyItem,
+        fromFolderIds: linkedFolderIds,
         reopenTarget:
           item.category === 'videos'
             ? 'video'
@@ -362,7 +1092,7 @@ export default function App() {
         setUndoDeleted(null);
       }, 4800);
     },
-    []
+    [updateFolders]
   );
 
   const handleUndoDelete = useCallback(() => {
@@ -371,39 +1101,88 @@ export default function App() {
       window.clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
-    const { item, reopenTarget } = undoDeleted;
-    void persistMediaItem(item, { inVault: false });
-    setImportedItems((prev) => sortImportedItemsByCategory([item, ...prev]));
+    const { item, reopenTarget, fromVault, fromFolderOnly, fromFolderIds } =
+      undoDeleted;
+    if (item.isFavourite && !fromVault) {
+      const nextSet = WishlistRepository.setSaved(item.id, true);
+      setWishlistIds(new Set(nextSet));
+    }
+    void persistMediaItem(item, {
+      inVault: fromVault,
+      folderOnly: fromFolderOnly,
+    });
+    if (fromVault) {
+      setVaultItems((prev) => sortImportedItemsByCategory([item, ...prev]));
+    } else if (fromFolderOnly) {
+      setFolderMediaItems((prev) =>
+        sortImportedItemsByCategory([item, ...prev])
+      );
+    } else {
+      setImportedItems((prev) => sortImportedItemsByCategory([item, ...prev]));
+    }
+    if (fromFolderIds.length > 0) {
+      const folderSet = new Set(fromFolderIds);
+      updateFolders((prev) =>
+        prev.map((folder) =>
+          folderSet.has(folder.id) && !folder.itemIds.includes(item.id)
+            ? { ...folder, itemIds: [item.id, ...folder.itemIds] }
+            : folder
+        )
+      );
+    }
     if (item.category === 'videos' && (reopenTarget === 'video' || videoViewerOpen)) {
+      setViewerSource(fromVault ? 'vault' : fromFolderOnly ? 'folder' : 'gallery');
+      setViewerFolderId(fromFolderIds[0] ?? null);
       setSelectedVideo(item);
       setVideoViewerOpen(true);
     } else if (
       item.category === 'images' &&
       (reopenTarget === 'image' || viewerOpen)
     ) {
+      setViewerSource(fromVault ? 'vault' : fromFolderOnly ? 'folder' : 'gallery');
+      setViewerFolderId(fromFolderIds[0] ?? null);
       setSelectedMedia(item);
       setViewerOriginRect(null);
       setViewerAspectRatio(undefined);
       setViewerOpen(true);
     }
     setUndoDeleted(null);
-  }, [undoDeleted, videoViewerOpen, viewerOpen]);
+  }, [undoDeleted, updateFolders, videoViewerOpen, viewerOpen]);
 
   const handleSplashComplete = useCallback(() => {
     setCurrentScreen('login');
   }, []);
 
   const handleReplaySplash = useCallback(() => {
+    setIsVaultUnlocked(false);
+    setOpenedFolderId(null);
+    setActiveHomeTab('home');
     setSplashKey((prev) => prev + 1);
     setCurrentScreen('splash');
   }, []);
 
   const handleLoginSuccess = useCallback(() => {
+    setIsVaultUnlocked(false);
+    setOpenedFolderId(null);
+    setActiveHomeTab('home');
     setCurrentScreen('home');
   }, []);
 
   const handleSignOut = useCallback(() => {
+    setIsVaultUnlocked(false);
+    setOpenedFolderId(null);
+    setActiveHomeTab('home');
     setCurrentScreen('login');
+  }, []);
+
+  const handleChangeHomeTab = useCallback((tab: HomeTabId) => {
+    if (tab !== 'vault') {
+      setIsVaultUnlocked(false);
+    }
+    if (tab !== 'folder') {
+      setOpenedFolderId(null);
+    }
+    setActiveHomeTab(tab);
   }, []);
 
   const handleRunSearch = useCallback((query: string) => {
@@ -434,16 +1213,25 @@ export default function App() {
     setSelectedMedia(null);
     setVideoViewerOpen(false);
     setSelectedVideo(null);
+    setDocumentViewerOpen(false);
+    setSelectedDocument(null);
     setViewerOriginRect(null);
     setViewerAspectRatio(undefined);
+    if (screen === 'splash' || screen === 'login') {
+      setIsVaultUnlocked(false);
+      setOpenedFolderId(null);
+    }
     if (screen === 'splash') {
       setSplashKey((prev) => prev + 1);
     }
     if (screen === 'ai-search') {
+      setSearchScope('gallery');
       setActiveSearchQuery('');
     }
     setCurrentScreen(screen);
   }, []);
+
+  const anyViewerOpen = viewerOpen || videoViewerOpen || documentViewerOpen;
 
   return (
     <div className="min-h-[100dvh] w-full bg-black min-[420px]:bg-[#ECEFF3] text-white flex flex-col items-center justify-center min-[420px]:py-4 min-[420px]:px-4 overflow-x-hidden">
@@ -479,13 +1267,14 @@ export default function App() {
               paddingBottom: 'env(safe-area-inset-bottom)',
             }}
           >
-            <IPhoneStatusBar overlayMode={viewerOpen || videoViewerOpen} />
+            <IPhoneStatusBar overlayMode={anyViewerOpen} />
 
             <div
               ref={scrollContainerRef}
-              aria-hidden={viewerOpen || videoViewerOpen}
-              className={`relative flex-1 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden no-scrollbar ${viewerOpen || videoViewerOpen ? 'pointer-events-none' : ''
-                }`}
+              aria-hidden={anyViewerOpen}
+              className={`relative flex-1 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden no-scrollbar ${
+                anyViewerOpen ? 'pointer-events-none' : ''
+              }`}
             >
               <AnimatePresence mode="wait">
                 {currentScreen === 'splash' ? (
@@ -502,19 +1291,65 @@ export default function App() {
                 ) : currentScreen === 'home' ? (
                   <HomeScreen
                     key="home"
+                    activeTab={activeHomeTab}
+                    onChangeTab={handleChangeHomeTab}
+                    isVaultUnlocked={isVaultUnlocked}
+                    onUnlockVault={() => setIsVaultUnlocked(true)}
                     importedItems={importedItems}
+                    vaultItems={vaultItems}
+                    folderMediaItems={folderMediaItems}
+                    folders={folders}
+                    folderCoverUrls={folderCoverUrls}
+                    openedFolderId={openedFolderId}
+                    onOpenFolder={setOpenedFolderId}
+                    onCreateFolder={handleCreateFolder}
+                    onRenameFolder={handleRenameFolder}
+                    onSetFolderCover={handleSetFolderCover}
+                    onResetFolderCover={handleResetFolderCover}
+                    onDeleteFolders={handleDeleteFolders}
+                    onImportToFolder={handleImportToFolder}
+                    onRemoveItemsFromFolder={handleRemoveItemsFromFolder}
+                    onMoveItemsToFolder={handleMoveItemsToFolder}
+                    onMoveItemsToHomeGallery={handleMoveItemsToHomeGallery}
+                    onCreateFolderAndMoveItems={handleCreateFolderAndMoveItems}
+                    wishlistIds={wishlistIds}
                     onImportItems={handleImportItems}
+                    onImportVaultItems={handleImportVaultItems}
                     onSelectImage={handleImagePress}
                     onSelectVideo={handleVideoPress}
+                    onSelectDocument={handleDocumentPress}
+                    onToggleWishlist={handleToggleWishlist}
+                    onBulkDeleteItems={handleBulkDeleteItems}
+                    onOpenWishlist={() => setCurrentScreen('wishlist')}
                     onSignOut={handleSignOut}
                     onOpenAISearch={() => {
+                      setSearchScope('gallery');
+                      setActiveSearchQuery('');
+                      setCurrentScreen('ai-search');
+                    }}
+                    onOpenVaultAISearch={() => {
+                      setSearchScope('vault');
                       setActiveSearchQuery('');
                       setCurrentScreen('ai-search');
                     }}
                   />
+                ) : currentScreen === 'wishlist' ? (
+                  <WishlistScreen
+                    key="wishlist"
+                    items={allGalleryAndFolderItems}
+                    wishlistIds={wishlistIds}
+                    onBack={() => setCurrentScreen('home')}
+                    onSelectImage={handleImagePress}
+                    onSelectVideo={handleVideoPress}
+                    onSelectDocument={handleDocumentPress}
+                    onToggleWishlist={handleToggleWishlist}
+                  />
                 ) : currentScreen === 'ai-search' ? (
                   <AISearchScreen
                     key="ai-search"
+                    importedItems={
+                      searchScope === 'vault' ? vaultItems : importedItems
+                    }
                     recentContexts={recentContexts}
                     activeQuery={activeSearchQuery}
                     onBack={() => {
@@ -524,6 +1359,9 @@ export default function App() {
                     onOpenHistory={() => setCurrentScreen('search-history')}
                     onRunSearch={handleRunSearch}
                     onClearSearch={handleClearSearch}
+                    onSelectImage={handleImagePress}
+                    onSelectVideo={handleVideoPress}
+                    onSelectDocument={handleDocumentPress}
                   />
                 ) : (
                   <SearchHistoryScreen
@@ -549,8 +1387,10 @@ export default function App() {
                 initialAspectRatio={viewerAspectRatio}
                 getThumbnailRect={getThumbnailRect}
                 albums={albums}
+                wishlistIds={wishlistIds}
                 onClose={handleCloseViewer}
                 onUpdateImage={handleUpdateImage}
+                onToggleWishlist={handleToggleWishlist}
                 onCopyToAlbum={handleCopyToAlbum}
                 onCreateAlbum={handleCreateAlbum}
                 onMoveToVault={handleMoveToVault}
@@ -565,12 +1405,27 @@ export default function App() {
                 videos={viewerVideos}
                 initialVideoId={activeSelectedVideo.id}
                 albums={albums}
+                wishlistIds={wishlistIds}
                 onClose={handleCloseVideoViewer}
                 onUpdateVideo={handleUpdateImage}
+                onToggleWishlist={handleToggleWishlist}
                 onCopyToAlbum={handleCopyToAlbum}
                 onCreateAlbum={handleCreateAlbum}
                 onMoveToVault={handleMoveToVault}
                 onRemoveFromGalleryX={handleRemoveFromGalleryX}
+              />
+            )}
+
+            {documentViewerOpen && activeSelectedDocument && (
+              <DocumentViewerRouter
+                key={activeSelectedDocument.id}
+                item={activeSelectedDocument}
+                isWishlisted={
+                  wishlistIds.has(activeSelectedDocument.id) ||
+                  Boolean(activeSelectedDocument.isFavourite)
+                }
+                onToggleWishlist={handleToggleWishlist}
+                onClose={handleCloseDocumentViewer}
               />
             )}
 
@@ -598,7 +1453,7 @@ export default function App() {
               )}
             </AnimatePresence>
 
-            <IPhoneHomeIndicator overlayMode={viewerOpen || videoViewerOpen} />
+            <IPhoneHomeIndicator overlayMode={anyViewerOpen} />
           </div>
         </div>
       </div>
@@ -611,5 +1466,3 @@ export default function App() {
     </div>
   );
 }
-
-

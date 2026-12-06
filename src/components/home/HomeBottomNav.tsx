@@ -61,11 +61,11 @@ export const HomeBottomNav: React.FC<HomeBottomNavProps> = ({
 
   return (
     <div
-      className="fixed bottom-0 inset-x-0 z-30 flex justify-center pointer-events-none px-3.5 pb-2.5 min-[420px]:pb-7"
+      className="fixed bottom-0 inset-x-0 z-30 flex justify-center pointer-events-none bg-black pt-1.5 px-3.5 pb-2.5 min-[420px]:pb-7"
     >
       <nav
         aria-label="Primary navigation"
-        className="pointer-events-auto w-full rounded-[26px] bg-[#080808]/95 backdrop-blur-md border border-white/20 px-2 py-1 shadow-2xl"
+        className="pointer-events-auto w-full rounded-[26px] bg-[#0B0B0B] border border-white/20 px-2 py-1"
       >
         <div className="grid grid-cols-4 items-center">
           {NAV_ITEMS.map((item) => {

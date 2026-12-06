@@ -27,7 +27,7 @@ export const SearchHistoryScreen: React.FC<SearchHistoryScreenProps> = ({
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-      className="flex-1 min-h-full w-full bg-black text-white flex flex-col overflow-x-hidden"
+      className="flex-1 min-h-full w-full bg-black text-white flex flex-col overflow-x-clip no-scrollbar"
     >
       <div className="w-full flex-1 min-h-full flex flex-col px-4 pt-2 pb-6">
         {/* Top Navigation */}
