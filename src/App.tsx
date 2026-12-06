@@ -38,9 +38,8 @@ const IPhoneStatusBar: React.FC<{ overlayMode?: boolean }> = ({
   overlayMode = false,
 }) => (
   <div
-    className={`hidden min-[420px]:grid grid-cols-[1fr_auto_1fr] items-center px-6 pt-3 pb-2 text-[12px] font-semibold text-white select-none shrink-0 pointer-events-none relative ${
-      overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
-    }`}
+    className={`hidden min-[420px]:grid grid-cols-[1fr_auto_1fr] items-center px-6 pt-3 pb-2 text-[12px] font-semibold text-white select-none shrink-0 pointer-events-none relative ${overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
+      }`}
     aria-hidden="true"
   >
     {/* Left iOS Time */}
@@ -95,9 +94,8 @@ const IPhoneHomeIndicator: React.FC<{ overlayMode?: boolean }> = ({
   overlayMode = false,
 }) => (
   <div
-    className={`hidden min-[420px]:flex items-center justify-center h-6 shrink-0 pointer-events-none relative ${
-      overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
-    }`}
+    className={`hidden min-[420px]:flex items-center justify-center h-6 shrink-0 pointer-events-none relative ${overlayMode ? 'bg-transparent z-[55]' : 'bg-black z-20'
+      }`}
     aria-hidden="true"
   >
     <span className="w-[122px] h-[4.5px] rounded-full bg-white/85" />
@@ -486,9 +484,8 @@ export default function App() {
             <div
               ref={scrollContainerRef}
               aria-hidden={viewerOpen || videoViewerOpen}
-              className={`relative flex-1 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden no-scrollbar ${
-                viewerOpen || videoViewerOpen ? 'pointer-events-none' : ''
-              }`}
+              className={`relative flex-1 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden no-scrollbar ${viewerOpen || videoViewerOpen ? 'pointer-events-none' : ''
+                }`}
             >
               <AnimatePresence mode="wait">
                 {currentScreen === 'splash' ? (
@@ -614,3 +611,5 @@ export default function App() {
     </div>
   );
 }
+
+
